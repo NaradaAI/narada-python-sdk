@@ -20,6 +20,7 @@ from narada_core.actions.models import (
 )
 from narada_core.models import AgentKind, AgentSpeed, ReasoningEffort
 from packaging.version import InvalidVersion
+from pydantic import ValidationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PYODIDE_SRC = PROJECT_ROOT / "packages" / "narada-pyodide" / "src"
@@ -1026,7 +1027,14 @@ async def test_agent_run_emits_combined_critic_workflow_trace(
         cloud_browser_session_id="session-123",
         api_key="test-api-key",
     )
-    response = await narada_pkg.Agent(environment=env).run("return a trace", critic={})
+    response = await narada_pkg.Agent(environment=env).run(
+        "return a trace", critic={}, guardrails=narada_pkg.Guardrails()
+    )
+    for call in (pyfetch.await_args_list[0], pyfetch.await_args_list[2]):
+        assert json.loads(call.kwargs["body"])["guardrails"] == {
+            "urlAllowlist": [],
+            "urlBlocklist": [],
+        }
 
     combined_workflow_trace = {
         **workflow_trace,
@@ -1588,7 +1596,6 @@ async def test_agentic_selector_batch_dispatches_grouped_action(
         browser_window_id="browser-window-123",
         api_key="test-api-key",
     )
-
     result = await narada_pkg.Agent(environment=env).agentic_selector(
         actions=[
             {"action": {"type": "click"}, "selectors": {"id": "open"}},
@@ -1613,6 +1620,49 @@ async def test_agentic_selector_batch_dispatches_grouped_action(
         "fallback_speed": "standard",
         "verification_description": "The panel is open.",
         "verification_delay_ms": 500,
+    }
+
+
+@pytest.mark.asyncio
+async def test_agentic_selector_preserves_file_value_for_select_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pyfetch = AsyncMock(
+        return_value=_FakeResponse(json_data={"status": "success", "data": None})
+    )
+    narada_pkg, _ = _import_pyodide_narada(monkeypatch, pyfetch=pyfetch)
+    file_value = {
+        "source": "agentStudioAttachment",
+        "id": "file-123",
+        "filename": "invoice.pdf",
+        "mimeType": "application/pdf",
+        "itemId": "workflow-123",
+    }
+    env = narada_pkg.RemoteBrowserEnvironment(
+        browser_window_id="browser-window-123",
+        api_key="test-api-key",
+    )
+    await narada_pkg.Agent(environment=env).agentic_selector(
+        action={"type": "select_file", "file": file_value},
+        selectors={"tag_name": "input", "type": "file"},
+        fallback_operator_query="Select the invoice file",
+    )
+
+    payload = json.loads(pyfetch.await_args.kwargs["body"])
+    assert payload["action"] == {
+        "name": "agentic_selector",
+        "actions": [
+            {
+                "action": {"type": "selectFile", "file": file_value},
+                "selectors": {
+                    "type": {"value": "file"},
+                    "tagName": {"value": "input"},
+                },
+            }
+        ],
+        "fallback_operator_query": "Select the invoice file",
+        "fallback_agent_type": "operator",
+        "fallback_speed": "standard",
     }
 
 
@@ -2154,4 +2204,81 @@ async def test_blank_text_selector_is_rejected_before_dispatch(
             await agent.wait_for_element(
                 selectors=selectors, state="visible", timeout=1000
             )
+    pyfetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "entries"),
+    [
+        ("builtin", None),
+        ("gui", {}),
+        ("builtin", {"url_allowlist": ["*.example.com/*"]}),
+        ("builtin", {"url_blocklist": ["blocked.example"]}),
+    ],
+)
+async def test_agent_run_guardrails_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+    entries: dict[str, list[str]] | None,
+    kind: str,
+) -> None:
+    terminal_response = _FakeResponse(
+        json_data={
+            "status": "success",
+            "completedAt": "2026-01-01T00:00:01Z",
+            "response": {"text": "ok", "output": {"type": "text", "content": "ok"}},
+            "usage": {"actions": 0, "credits": 0},
+            "hitlInputMetadata": None,
+        }
+    )
+    pyfetch = AsyncMock(
+        side_effect=[
+            _FakeResponse(json_data={"requestId": "guardrails-request"}),
+            terminal_response,
+            _FakeResponse(json_data={"requestId": "next-request"}),
+            terminal_response,
+        ]
+    )
+    narada_pkg, _ = _import_pyodide_narada(monkeypatch, pyfetch=pyfetch)
+    env = narada_pkg.RemoteBrowserEnvironment(
+        browser_window_id="window-1", api_key="test-key"
+    )
+    guardrails = None if entries is None else narada_pkg.Guardrails(**entries)
+    agent = narada_pkg.Agent(
+        environment=env,
+        kind=narada_pkg.AgentKind.OPERATOR
+        if kind == "builtin"
+        else "/owner/gui-workflow",
+    )
+    await agent.run("task", guardrails=guardrails)
+    body = json.loads(pyfetch.await_args_list[0].kwargs["body"])
+    if entries is None:
+        assert "guardrails" not in body
+    else:
+        assert body["guardrails"] == {
+            "urlAllowlist": entries.get("url_allowlist", []),
+            "urlBlocklist": entries.get("url_blocklist", []),
+        }
+
+    await agent.run("next invocation")
+    assert "guardrails" not in json.loads(pyfetch.await_args_list[2].kwargs["body"])
+
+
+@pytest.mark.asyncio
+async def test_pyodide_agent_run_rejects_mutated_guardrails_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pyfetch = AsyncMock()
+    narada_pkg, _ = _import_pyodide_narada(monkeypatch, pyfetch=pyfetch)
+    env = narada_pkg.RemoteBrowserEnvironment(
+        browser_window_id="window-1", api_key="test-key"
+    )
+    ensure_initialized = AsyncMock()
+    monkeypatch.setattr(env, "_ensure_initialized", ensure_initialized)
+    guardrails = narada_pkg.Guardrails(url_allowlist=["*.example.com/*"])
+    guardrails.url_blocklist.append("blocked.example")
+
+    with pytest.raises(ValidationError, match="cannot both be specified"):
+        await narada_pkg.Agent(environment=env).run("task", guardrails=guardrails)
+    ensure_initialized.assert_not_awaited()
     pyfetch.assert_not_awaited()

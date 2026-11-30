@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from functools import partial
-from typing import IO, Any, Generic, Literal, Mapping, TypeVar, overload
+from typing import IO, Any, Generic, Literal, Mapping, TypeVar, cast, overload
 
 from narada_core.actions.critic import merge_critic_workflow_trace, run_critic
 from narada_core.actions.models import (
@@ -17,7 +18,6 @@ from narada_core.actions.models import (
     AgenticSelectorResponse,
     AgenticSelectors,
     AgenticSelectorTarget,
-    AgentResponse,
     AgentUsage,
     AppendGoogleSheetRowRequest,
     AppendGoogleSheetRowResponse,
@@ -51,6 +51,8 @@ from narada_core.actions.models import (
     RecordedClick,
     SavePdfFileRequest,
     SavePdfFileResponse,
+    ServeHtmlRequest,
+    UploadedFileVariable,
     UserApprovalRequest,
     UserApprovalResponse,
     WaitForElementRequest,
@@ -63,6 +65,7 @@ from narada_core.models import (
     AgentSpeed,
     CriticConfig,
     File,
+    Guardrails,
     McpServer,
     ReasoningEffort,
     RemoteDispatchChatHistoryItem,
@@ -80,6 +83,7 @@ from narada.environment import (
 )
 
 from . import _trace
+from .responses import AgentResponse, OperatorMemoryOutcome
 
 _StructuredOutput = TypeVar("_StructuredOutput", bound=BaseModel)
 
@@ -101,6 +105,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: None = None,
@@ -119,6 +124,7 @@ class Agent(Generic[_StructuredOutput]):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
+        operator_memory_key: str | None = None,
         require_execution_trace: bool = False,
         timeout: int = 1000,
     ) -> AgentResponse[dict[str, Any]]: ...
@@ -130,6 +136,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[_StructuredOutput],
@@ -148,6 +155,7 @@ class Agent(Generic[_StructuredOutput]):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
+        operator_memory_key: str | None = None,
         require_execution_trace: bool = False,
         timeout: int = 1000,
     ) -> AgentResponse[_StructuredOutput]: ...
@@ -158,6 +166,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -176,10 +185,34 @@ class Agent(Generic[_StructuredOutput]):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
+        operator_memory_key: str | None = None,
         require_execution_trace: bool = False,
         timeout: int = 1000,
     ) -> AgentResponse:
-        """Invokes an agent in the bound Narada environment."""
+        """Invoke an agent in the bound Narada environment.
+
+        Supply a stable `operator_memory_key` for a repeatable Operator or
+        Operator Mini step. Both SDKs share eligible policies in the same
+        organization and environment. Review uses the remaining run timeout.
+        A review failure preserves a successful Operator result.
+        """
+        if operator_memory_key is not None:
+            if (
+                not isinstance(operator_memory_key, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operator_memory_key) is None
+            ):
+                raise ValueError(
+                    "`operator_memory_key` must contain 1–128 ASCII letters, digits, "
+                    "hyphens, or underscores."
+                )
+            if self.kind not in (AgentKind.OPERATOR, AgentKind.OPERATOR_MINI):
+                raise ValueError(
+                    "`operator_memory_key` is only supported for Operator and Operator Mini."
+                )
+            if critic is not None:
+                raise ValueError(
+                    "`operator_memory_key` cannot be combined with `critic`."
+                )
         if reasoning is not None and not isinstance(self.kind, AgentKind):
             raise ValueError(
                 "`reasoning` is only supported for built-in `AgentKind` values; "
@@ -211,7 +244,13 @@ class Agent(Generic[_StructuredOutput]):
             on_input_required=on_input_required,
             reasoning=reasoning,
             require_execution_trace=require_execution_trace,
+            **(
+                {"operator_memory_key": operator_memory_key}
+                if operator_memory_key is not None
+                else {}
+            ),
             speed=speed,
+            guardrails=guardrails,
             timeout=timeout,
         )
         response_content = remote_dispatch_response["response"]
@@ -231,6 +270,7 @@ class Agent(Generic[_StructuredOutput]):
             critic_result = await run_critic(
                 dispatch_request=partial(
                     self._dispatch_request,
+                    guardrails=guardrails,
                     require_execution_trace=require_execution_trace,
                 ),
                 original_prompt=prompt,
@@ -250,6 +290,9 @@ class Agent(Generic[_StructuredOutput]):
         if workflow_trace is not None and parent_request_id is None:
             _trace.emit_sub_workflow(workflow_trace=workflow_trace)
 
+        raw_memory = cast(Mapping[str, object], remote_dispatch_response).get(
+            "operatorMemory"
+        )
         return AgentResponse(
             request_id=remote_dispatch_response["requestId"],
             status=remote_dispatch_response["status"],
@@ -260,6 +303,11 @@ class Agent(Generic[_StructuredOutput]):
             action_trace=action_trace,
             workflow_trace=workflow_trace,
             critic_result=critic_result,
+            operator_memory=(
+                None
+                if raw_memory is None
+                else OperatorMemoryOutcome.model_validate(raw_memory)
+            ),
             execution_trace_context=response_content.get("executionTraceContext"),
         )
 
@@ -270,6 +318,7 @@ class Agent(Generic[_StructuredOutput]):
         agent: AgentKind | str | None = None,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -288,6 +337,7 @@ class Agent(Generic[_StructuredOutput]):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         critic_context: dict[str, Any] | None = None,
+        operator_memory_key: str | None = None,
         require_execution_trace: bool = False,
         timeout: int = 1000,
     ) -> Response:
@@ -297,6 +347,7 @@ class Agent(Generic[_StructuredOutput]):
             agent=dispatch_agent,
             reasoning=reasoning,
             speed=speed,
+            guardrails=guardrails,
             clear_chat=clear_chat,
             generate_gif=generate_gif,
             output_schema=output_schema,
@@ -316,6 +367,11 @@ class Agent(Generic[_StructuredOutput]):
             on_input_required=on_input_required,
             critic_context=critic_context,
             require_execution_trace=require_execution_trace,
+            **(
+                {"operator_memory_key": operator_memory_key}
+                if operator_memory_key is not None
+                else {}
+            ),
             timeout=timeout,
         )
 
@@ -379,6 +435,9 @@ class Agent(Generic[_StructuredOutput]):
         A single action returns AgenticSelectorResponse; actions returns
         AgenticSelectorBatchResponse. Read actions include the value, and verification
         results are included when verification_description is provided.
+
+        For select_file actions, file must be an existing file-variable value. Local file uploads
+        are unavailable in the browser runtime.
         """
         if fallback_agent not in {AgentKind.OPERATOR, AgentKind.OPERATOR_MINI}:
             raise ValueError("fallback_agent must be OPERATOR or OPERATOR_MINI")
@@ -389,8 +448,17 @@ class Agent(Generic[_StructuredOutput]):
             "operatorMini" if fallback_agent is AgentKind.OPERATOR_MINI else "operator"
         )
         if actions is None and action is not None and selectors is not None:
+            browser_environment = self._browser_environment()
+            normalized_action = action
+            if action["type"] == "select_file":
+                normalized_action = {
+                    "type": "select_file",
+                    "file": await browser_environment._normalize_input_variables_value_impl(
+                        input_variable_value=action["file"]
+                    ),
+                }
             request = AgenticSelectorBatchRequest(
-                actions=[{"action": action, "selectors": selectors}],
+                actions=[{"action": normalized_action, "selectors": selectors}],
                 fallback_operator_query=fallback_operator_query,
                 fallback_agent_type=fallback_agent_type,
                 fallback_speed=fallback_speed,
@@ -405,7 +473,7 @@ class Agent(Generic[_StructuredOutput]):
             else:
                 response_model = None
 
-            result = await self._browser_environment()._run_extension_action(
+            result = await browser_environment._run_extension_action(
                 request,
                 response_model,
                 timeout=timeout,
@@ -415,15 +483,28 @@ class Agent(Generic[_StructuredOutput]):
             return result
 
         if actions and action is None and selectors is None:
+            browser_environment = self._browser_environment()
+            normalized_actions: list[AgenticSelectorTarget] = []
+            for target in actions:
+                normalized_target = target.copy()
+                target_action = target["action"]
+                if target_action["type"] == "select_file":
+                    normalized_target["action"] = {
+                        "type": "select_file",
+                        "file": await browser_environment._normalize_input_variables_value_impl(
+                            input_variable_value=target_action["file"]
+                        ),
+                    }
+                normalized_actions.append(normalized_target)
             request = AgenticSelectorBatchRequest(
-                actions=actions,
+                actions=normalized_actions,
                 fallback_operator_query=fallback_operator_query,
                 fallback_agent_type=fallback_agent_type,
                 fallback_speed=fallback_speed,
                 verification_description=verification_description,
                 verification_delay_ms=verification_delay_ms,
             )
-            return await self._browser_environment()._run_extension_action(
+            return await browser_environment._run_extension_action(
                 request,
                 AgenticSelectorBatchResponse,
                 timeout=timeout,
@@ -511,6 +592,19 @@ class Agent(Generic[_StructuredOutput]):
         """Navigates the active page in this window to the given URL."""
         return await self._browser_environment()._run_extension_action(
             GoToUrlRequest(url=url, new_tab=new_tab), timeout=timeout
+        )
+
+    async def serve_html(
+        self, *, file: UploadedFileVariable, timeout: int | None = None
+    ) -> None:
+        """Display a self-contained HTML file for Operator to inspect and interact with.
+
+        Pass an uploaded workflow file value. The file opens in a new active Chrome tab.
+        """
+        environment = self._browser_environment()
+        await environment._run_extension_action(
+            ServeHtmlRequest(file=file),
+            timeout=timeout if timeout is not None else 60,
         )
 
     async def close_tab(self, *, timeout: int | None = None) -> None:
