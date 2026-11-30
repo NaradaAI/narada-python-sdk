@@ -28,6 +28,7 @@ from narada_core.models import (
     VectorStore,
 )
 
+from narada import file_variable
 from narada._logging import LOG_FORMAT, enable_logging
 from narada.agent import Agent
 from narada.environment import (
@@ -40,6 +41,7 @@ from narada.environment import (
     SessionDownloadItem,
 )
 from narada.google_drive import GoogleDriveClient
+from narada.responses import AgentResponse, OperatorMemoryOutcome
 from narada.utils import download_file, render_html
 from narada.version import __version__
 
@@ -47,6 +49,8 @@ __all__ = [
     "__version__",
     "HitlInputMetadata",
     "Agent",
+    "AgentResponse",
+    "OperatorMemoryOutcome",
     "AgentKind",
     "AgentSpeed",
     "BedrockConnectionConfig",
@@ -63,6 +67,7 @@ __all__ = [
     "ExternalVectorStore",
     "File",
     "FileVariable",
+    "file_variable",
     "GoogleDriveAuth",
     "GoogleDriveClient",
     "GoogleDriveFile",
