@@ -2,6 +2,7 @@ from narada_core.actions.models import (
     CriticResult,
     HitlInputMetadata,
     PressKeyEventItem,
+    UploadedFileVariable,
 )
 from narada_core.errors import (
     NaradaError,
@@ -15,8 +16,10 @@ from narada_core.models import (
     CriticConfig,
     ExternalVectorStore,
     File,
+    FileVariable,
     GoogleDriveAuth,
     GoogleDriveFile,
+    Guardrails,
     InMemoryFileVariable,
     ManagedVectorStore,
     ReasoningEffort,
@@ -25,6 +28,7 @@ from narada_core.models import (
     VectorStore,
 )
 
+from narada import file_variable
 from narada._logging import LOG_FORMAT, enable_logging
 from narada.agent import Agent
 from narada.environment import (
@@ -37,6 +41,7 @@ from narada.environment import (
     SessionDownloadItem,
 )
 from narada.google_drive import GoogleDriveClient
+from narada.responses import AgentResponse, OperatorMemoryOutcome
 from narada.utils import download_file, render_html
 from narada.version import __version__
 
@@ -44,6 +49,8 @@ __all__ = [
     "__version__",
     "HitlInputMetadata",
     "Agent",
+    "AgentResponse",
+    "OperatorMemoryOutcome",
     "AgentKind",
     "AgentSpeed",
     "BedrockConnectionConfig",
@@ -59,9 +66,12 @@ __all__ = [
     "Environment",
     "ExternalVectorStore",
     "File",
+    "FileVariable",
+    "file_variable",
     "GoogleDriveAuth",
     "GoogleDriveClient",
     "GoogleDriveFile",
+    "Guardrails",
     "InMemoryFileVariable",
     "LambdaEnvironment",
     "LOG_FORMAT",
@@ -75,4 +85,5 @@ __all__ = [
     "Response",
     "ResponseContent",
     "SessionDownloadItem",
+    "UploadedFileVariable",
 ]

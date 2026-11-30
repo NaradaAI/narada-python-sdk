@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
+import re
 from functools import partial
-from typing import IO, Any, Generic, Literal, Mapping, TypeVar, overload
+from io import BytesIO
+from typing import IO, Any, Generic, Literal, Mapping, TypeVar, cast, overload
 
 from narada_core.actions.critic import merge_critic_workflow_trace, run_critic
 from narada_core.actions.models import (
@@ -15,7 +18,6 @@ from narada_core.actions.models import (
     AgenticSelectorRequest,
     AgenticSelectorResponse,
     AgenticSelectors,
-    AgentResponse,
     AgentUsage,
     AppendGoogleSheetRowRequest,
     AppendGoogleSheetRowResponse,
@@ -50,6 +52,7 @@ from narada_core.actions.models import (
     ResizeWindowRequest,
     SavePdfFileRequest,
     SavePdfFileResponse,
+    ServeHtmlRequest,
     UserApprovalRequest,
     UserApprovalResponse,
     WaitForElementRequest,
@@ -62,6 +65,8 @@ from narada_core.models import (
     AgentSpeed,
     CriticConfig,
     File,
+    FileVariable,
+    Guardrails,
     McpServer,
     ReasoningEffort,
     RemoteDispatchChatHistoryItem,
@@ -77,6 +82,7 @@ from narada.environment import (
     Environment,
     InputRequiredCallback,
 )
+from narada.responses import AgentResponse, OperatorMemoryOutcome
 
 _StructuredOutput = TypeVar("_StructuredOutput", bound=BaseModel)
 
@@ -98,6 +104,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: None = None,
@@ -117,6 +124,7 @@ class Agent(Generic[_StructuredOutput]):
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> AgentResponse[dict[str, Any]]: ...
 
@@ -127,6 +135,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[_StructuredOutput],
@@ -146,6 +155,7 @@ class Agent(Generic[_StructuredOutput]):
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> AgentResponse[_StructuredOutput]: ...
 
@@ -155,6 +165,7 @@ class Agent(Generic[_StructuredOutput]):
         *,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -174,9 +185,45 @@ class Agent(Generic[_StructuredOutput]):
         on_input_required: InputRequiredCallback | None = None,
         critic: CriticConfig | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> AgentResponse:
-        """Invokes an agent in the bound Narada environment."""
+        """Invoke an agent in the bound Narada environment.
+
+        Set `operator_memory_key` on a repeatable Operator or Operator Mini step
+        to use a mutable policy shared by eligible callers in the active Narada
+        organization. DEV and PROD have separate policies. Generate a stable
+        unique key per logical step, for example a UUID, and keep it across runs.
+        Do not put customer inputs or secrets in the key. A different step needs
+        a different key. Eligible members can learn from their own successful
+        runs. A current organization administrator can clear the policy with the
+        Remote Dispatch API. A later eligible run can learn again.
+
+        Opting in retains an execution trace under the organization's retention
+        policy. Review can add a fixed charge and metered model usage. Exact reuse
+        skips review. Review uses the remaining run timeout. A review failure does
+        not discard an already successful Operator result. Check
+        `result.operator_memory.usage_is_final` to see whether usage includes all
+        charges from this Memory attempt. Unknown or pending outcomes do not imply
+        that no review charge occurred.
+        """
+        if operator_memory_key is not None:
+            if (
+                not isinstance(operator_memory_key, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operator_memory_key) is None
+            ):
+                raise ValueError(
+                    "`operator_memory_key` must contain 1–128 ASCII letters, digits, "
+                    "hyphens, or underscores."
+                )
+            if self.kind not in (AgentKind.OPERATOR, AgentKind.OPERATOR_MINI):
+                raise ValueError(
+                    "`operator_memory_key` is only supported for Operator and Operator Mini."
+                )
+            if critic is not None:
+                raise ValueError(
+                    "`operator_memory_key` cannot be combined with `critic`."
+                )
         if reasoning is not None and not isinstance(self.kind, AgentKind):
             raise ValueError(
                 "`reasoning` is only supported for built-in `AgentKind` values; "
@@ -208,7 +255,13 @@ class Agent(Generic[_StructuredOutput]):
             on_input_required=on_input_required,
             reasoning=reasoning,
             require_execution_trace=require_execution_trace,
+            **(
+                {"operator_memory_key": operator_memory_key}
+                if operator_memory_key is not None
+                else {}
+            ),
             speed=speed,
+            guardrails=guardrails,
             timeout=timeout,
         )
         response_content = remote_dispatch_response["response"]
@@ -227,6 +280,7 @@ class Agent(Generic[_StructuredOutput]):
             critic_result = await run_critic(
                 dispatch_request=partial(
                     self._dispatch_request,
+                    guardrails=guardrails,
                     require_execution_trace=require_execution_trace,
                 ),
                 original_prompt=prompt,
@@ -241,7 +295,15 @@ class Agent(Generic[_StructuredOutput]):
                 critic_result=critic_result,
             )
 
+        raw_memory = cast(Mapping[str, object], remote_dispatch_response).get(
+            "operatorMemory"
+        )
         return AgentResponse(
+            operator_memory=(
+                None
+                if raw_memory is None
+                else OperatorMemoryOutcome.model_validate(raw_memory)
+            ),
             request_id=remote_dispatch_response["requestId"],
             status=remote_dispatch_response["status"],
             text=response_content["text"],
@@ -261,6 +323,7 @@ class Agent(Generic[_StructuredOutput]):
         agent: AgentKind | str | None = None,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -280,6 +343,7 @@ class Agent(Generic[_StructuredOutput]):
         on_input_required: InputRequiredCallback | None = None,
         critic_context: dict[str, Any] | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response:
         dispatch_agent = self.kind if agent is None else agent
@@ -288,6 +352,7 @@ class Agent(Generic[_StructuredOutput]):
             agent=dispatch_agent,
             reasoning=reasoning,
             speed=speed,
+            guardrails=guardrails,
             clear_chat=clear_chat,
             generate_gif=generate_gif,
             output_schema=output_schema,
@@ -307,6 +372,11 @@ class Agent(Generic[_StructuredOutput]):
             on_input_required=on_input_required,
             critic_context=critic_context,
             require_execution_trace=require_execution_trace,
+            **(
+                {"operator_memory_key": operator_memory_key}
+                if operator_memory_key is not None
+                else {}
+            ),
             timeout=timeout,
         )
 
@@ -340,14 +410,27 @@ class Agent(Generic[_StructuredOutput]):
         omit text_content when no text constraint is intended.
         Returns AgenticSelectorResponse with the value for read actions and the verification status
         when verification_description is provided.
+
+        For select_file actions, file may be an open local file or an existing file-variable value.
+        Local files are uploaded before the browser action is dispatched.
         """
         if fallback_agent not in {AgentKind.OPERATOR, AgentKind.OPERATOR_MINI}:
             raise ValueError("fallback_agent must be OPERATOR or OPERATOR_MINI")
         if fallback_agent is AgentKind.OPERATOR_MINI and fallback_speed == "ultrafast":
             raise ValueError("ultrafast speed is not supported by Operator Mini")
 
+        browser_environment = self._browser_environment()
+        normalized_action = action
+        if action["type"] == "select_file":
+            normalized_action = {
+                "type": "select_file",
+                "file": await browser_environment._normalize_input_variables_value_impl(
+                    input_variable_value=action["file"]
+                ),
+            }
+
         request = AgenticSelectorRequest(
-            action=action,
+            action=normalized_action,
             selectors=selectors,
             fallback_operator_query=fallback_operator_query,
             fallback_agent_type=(
@@ -365,7 +448,7 @@ class Agent(Generic[_StructuredOutput]):
             or request.verification_description is not None
             else None
         )
-        result = await self._browser_environment()._run_extension_action(
+        result = await browser_environment._run_extension_action(
             request,
             response_model=response_model,
             timeout=timeout,
@@ -462,6 +545,33 @@ class Agent(Generic[_StructuredOutput]):
         """Resizes this browser window to the given outer dimensions in pixels."""
         await self._browser_environment()._run_extension_action(
             ResizeWindowRequest(width=width, height=height), timeout=timeout
+        )
+
+    async def serve_html(
+        self, *, file: FileVariable | IO[bytes] | IO[str], timeout: int | None = None
+    ) -> None:
+        """Display a self-contained HTML file for Operator to inspect and interact with.
+
+        Pass an open file handle or a workflow file value. The file opens in a new
+        active Chrome tab.
+        """
+        environment = self._browser_environment()
+        if isinstance(file, Mapping):
+            if file["source"] == "inMemoryFile":
+                uploaded = BytesIO(base64.b64decode(file["base64"], validate=True))
+                uploaded.name = file["filename"]
+                file_value = await environment._upload_input_variable_file(
+                    input_variable_value=uploaded
+                )
+            else:
+                file_value = file
+        else:
+            file_value = await environment._upload_input_variable_file(
+                input_variable_value=file
+            )
+        await environment._run_extension_action(
+            ServeHtmlRequest(file=file_value),
+            timeout=timeout if timeout is not None else 60,
         )
 
     async def close_tab(self, *, timeout: int | None = None) -> None:

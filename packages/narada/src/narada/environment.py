@@ -28,6 +28,7 @@ from typing import (
     Callable,
     Literal,
     Mapping,
+    NotRequired,
     TypedDict,
     TypeGuard,
     TypeVar,
@@ -40,6 +41,7 @@ from uuid import uuid4
 
 import aiohttp
 from narada_core.actions.models import (
+    AgentUsage,
     CloseWindowRequest,
     ExtensionActionRequest,
     ExtensionActionResponse,
@@ -59,6 +61,7 @@ from narada_core.models import (
     AgentKind,
     AgentSpeed,
     File,
+    Guardrails,
     McpServer,
     ReasoningEffort,
     RemoteDispatchChatHistoryItem,
@@ -66,8 +69,11 @@ from narada_core.models import (
     UserResourceCredentials,
     VectorStore,
     _connected_vector_store_to_wire,
-    _RemoteDispatchPollResponse,
+    _guardrails_to_wire,
     _SdkConfig,
+)
+from narada_core.models import (
+    _RemoteDispatchPollResponse as _CorePollResponse,
 )
 from packaging.version import Version
 from playwright._impl._errors import Error as PlaywrightError
@@ -87,11 +93,17 @@ from narada._logging import log_duration
 from narada._request_stop import _RequestStopResult, _stop_browser_request
 from narada.config import BrowserConfig, ProxyConfig
 from narada.google_drive import GoogleDriveClient
+from narada.responses import OperatorMemoryOutcome
 from narada.utils import assert_not_none
 from narada.vector_stores import VectorStoreCatalog
 from narada.version import __version__
 
 logger = logging.getLogger(__name__)
+
+
+class _RemoteDispatchPollResponse(_CorePollResponse):
+    operatorMemory: NotRequired[dict[str, Any]]
+
 
 _StructuredOutput = TypeVar("_StructuredOutput", bound=BaseModel)
 
@@ -880,6 +892,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: None = None,
@@ -899,6 +912,7 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response[None]: ...
 
@@ -910,6 +924,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[_StructuredOutput],
@@ -929,6 +944,7 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response[_StructuredOutput]: ...
 
@@ -939,6 +955,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -958,12 +975,16 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response:
         """Low-level API for invoking an agent in the Narada extension side panel chat.
 
         The higher-level `Agent.run` method should be preferred for most use cases.
         """
+        serialized_guardrails = (
+            None if guardrails is None else _guardrails_to_wire(guardrails)
+        )
         await self._ensure_initialized()
 
         deadline = time.monotonic() + timeout
@@ -980,12 +1001,17 @@ class Environment(ABC):
             body["browserWindowId"] = browser_window_id
         if require_execution_trace:
             body["requireExecutionTrace"] = True
+        if operator_memory_key is not None:
+            body["operatorMemoryKey"] = operator_memory_key
+            body["requireExecutionTrace"] = True
         execution_trace_context = _load_execution_trace_context_from_env()
         if execution_trace_context is not None:
             body["executionTraceContext"] = execution_trace_context
         cloud_browser_session_id = self.cloud_browser_session_id
         if cloud_browser_session_id is not None:
             body["cloudBrowserSessionId"] = cloud_browser_session_id
+        if serialized_guardrails is not None:
+            body["guardrails"] = serialized_guardrails
         if clear_chat is not None:
             body["clearChat"] = clear_chat
         if generate_gif is not None:
@@ -1093,12 +1119,70 @@ class Environment(ABC):
                             else:
                                 response_content["structuredOutput"] = None
 
+                        if operator_memory_key is not None:
+                            if response["status"] == "success":
+                                await self._finalize_operator_memory(
+                                    session, response, deadline=deadline
+                                )
+                            else:
+                                response["operatorMemory"] = {
+                                    "outcome": "skipped",
+                                    "usageIsFinal": True,
+                                }
                         return cast(Response, response)
                     else:
                         raise NaradaAgentTimeoutError_INTERNAL_DO_NOT_USE(timeout)
 
         except asyncio.TimeoutError:
             raise NaradaAgentTimeoutError_INTERNAL_DO_NOT_USE(timeout)
+
+    async def _finalize_operator_memory(
+        self,
+        session: aiohttp.ClientSession,
+        response: _RemoteDispatchPollResponse,
+        *,
+        deadline: float,
+    ) -> None:
+        request_id = response["requestId"]
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
+                async with session.post(
+                    f"{self._base_url}/remote-dispatch/responses/{request_id}"
+                    "/operator-memory/finalize",
+                    headers=self._auth_headers,
+                ) as result:
+                    result.raise_for_status()
+                    receipt = await result.json()
+                outcome = OperatorMemoryOutcome.model_validate(receipt)
+                if outcome.outcome not in ("reused", "published"):
+                    logger.warning(
+                        "Operator Memory outcome for request %s: %s",
+                        request_id,
+                        outcome.outcome,
+                    )
+                if receipt.get("usage") is not None:
+                    usage = AgentUsage.model_validate(receipt["usage"])
+                    response["usage"] = {
+                        "actions": usage.actions,
+                        "credits": usage.credits,
+                    }
+                else:
+                    outcome.usage_is_final = False
+                response["operatorMemory"] = outcome.model_dump(by_alias=True)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as error:
+            response["operatorMemory"] = {
+                "outcome": "unknown",
+                "usageIsFinal": False,
+            }
+            logger.warning(
+                "Operator Memory finalization for request %s is uncertain (%s)",
+                request_id,
+                type(error).__name__,
+            )
+        # Caller cancellation propagates through both the POST and this deadline.
 
     @overload
     async def _run_extension_action(
