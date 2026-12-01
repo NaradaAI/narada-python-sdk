@@ -197,6 +197,12 @@ class GoToUrlTrace(TypedDict):
     description: str
 
 
+class ResizeWindowTrace(TypedDict):
+    step_type: Literal["resizeWindow"]
+    url: str
+    description: str
+
+
 class ServeHtmlTrace(TypedDict):
     step_type: Literal["serveHtml"]
     description: str
@@ -470,6 +476,7 @@ class PythonAgentRunTrace(TypedDict):
 
 ApaStepTrace = (
     GoToUrlTrace
+    | ResizeWindowTrace
     | ServeHtmlTrace
     | GetUrlTrace
     | PrintTrace

@@ -445,6 +445,12 @@ class GoToUrlRequest(BaseModel):
     new_tab: bool
 
 
+class ResizeWindowRequest(BaseModel):
+    name: Literal["resize_window"] = "resize_window"
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
 class RemoteDispatchUploadFile(TypedDict):
     source: Literal["remoteDispatchUpload"]
     id: str
@@ -662,6 +668,7 @@ type ExtensionActionRequest = (
     | GetSimplifiedHtmlRequest
     | GetUrlRequest
     | GoToUrlRequest
+    | ResizeWindowRequest
     | ServeHtmlRequest
     | PressKeyRequest
     | PrintMessageRequest
