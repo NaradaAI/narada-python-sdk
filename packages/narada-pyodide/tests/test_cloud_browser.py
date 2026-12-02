@@ -119,6 +119,37 @@ def _import_pyodide_narada(monkeypatch: pytest.MonkeyPatch, *, pyfetch: AsyncMoc
 
 
 @pytest.mark.asyncio
+async def test_explicit_kernel_provider_reaches_session_creation(monkeypatch):
+    monkeypatch.setenv("NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", "request-kernel")
+    fetch = AsyncMock(
+        side_effect=[
+            _sdk_config_response(),
+            _FakeResponse(
+                json_data={
+                    "session_id": "kernel-test",
+                    "browser_window_id": "kernel-window",
+                }
+            ),
+        ]
+    )
+    narada_pkg, _ = _import_pyodide_narada(monkeypatch, pyfetch=fetch)
+    env = narada_pkg.CloudBrowserEnvironment(
+        api_key="test-key", browser_provider="kernel"
+    )
+    await env.start()
+    assert json.loads(fetch.call_args.kwargs["body"])["browser_provider"] == "kernel"
+    assert env.browser_window_id == "kernel-window"
+
+
+def test_unknown_cloud_browser_provider_is_rejected(monkeypatch):
+    narada_pkg, _ = _import_pyodide_narada(monkeypatch, pyfetch=AsyncMock())
+    with pytest.raises(ValueError, match="Unsupported cloud browser provider"):
+        narada_pkg.CloudBrowserEnvironment(
+            api_key="test-key", browser_provider="unknown"
+        )
+
+
+@pytest.mark.asyncio
 async def test_append_google_sheet_row_matches_desktop_sdk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
