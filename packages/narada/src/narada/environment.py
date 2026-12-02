@@ -2466,6 +2466,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
         config: BrowserConfig | None = None,
         session_name: str | None = None,
         session_timeout: int | None = None,
+        browser_type: Literal["standard", "stealth"] = "standard",
         api_key: str | None = None,
         auth_headers: dict[str, str] | None = None,
     ) -> None:
@@ -2474,6 +2475,9 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             auth_headers=auth_headers,
         )
         self._config = config or BrowserConfig()
+        if browser_type not in ("standard", "stealth"):
+            raise ValueError("Unsupported cloud browser type")
+        self._browser_type = browser_type
         self._session_name = session_name
         self._session_timeout = session_timeout
         self._session_id: str | None = None
@@ -2551,6 +2555,8 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             "session_name": self._session_name,
             "session_timeout": self._session_timeout,
         }
+        if self._browser_type != "standard":
+            request_body["browser_type"] = self._browser_type
         if self._config.proxy is not None:
             request_body["proxy"] = self._config.proxy._cloud_browser_payload()
 
@@ -2560,7 +2566,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             async with aiohttp.ClientSession() as session:
                 async with session.post(
                     endpoint_url,
-                    headers=self._auth_headers,
+                    headers={**self._auth_headers, "Prefer": "respond-async"},
                     params={"allow_warm_session": "true"},
                     json=request_body,
                     timeout=aiohttp.ClientTimeout(
@@ -2580,6 +2586,29 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
                         raise err
                     response_data = await resp.json()
 
+        self._session_id = response_data["session_id"]
+        if response_data.get("status") == "starting":
+            async with asyncio.timeout(660), aiohttp.ClientSession() as session:
+                while response_data.get("status") == "starting":
+                    await asyncio.sleep(1)
+                    async with session.get(
+                        f"{self._base_url}/cloud-browser/session-connection",
+                        params={"session_id": self._session_id},
+                        headers=self._auth_headers,
+                        timeout=aiohttp.ClientTimeout(total=30),
+                    ) as response:
+                        if not response.ok:
+                            raise NaradaInitializationError(
+                                "Could not read cloud browser startup status"
+                            )
+                        response_data = await response.json()
+                        if response_data.get("session_id") != self._session_id:
+                            raise NaradaInitializationError(
+                                "Cloud browser startup returned a different session"
+                            )
+        if response_data.get("status") == "failed":
+            raise NaradaInitializationError("Cloud browser startup failed")
+
         cdp_websocket_url = response_data["cdp_websocket_url"]
         session_id = response_data["session_id"]
         login_url = response_data["login_url"]
@@ -2593,6 +2622,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             self._browser_window_id = browser_window_id
             if self._config.interactive:
                 self._print_success_message(browser_window_id)
+            await self._stop_playwright()
         else:
             # Cold start: connect to browser via CDP with authentication headers and log the user in.
             with log_duration(logger, "start", "start_playwright"):
