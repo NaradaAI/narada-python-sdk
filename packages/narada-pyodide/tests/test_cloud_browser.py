@@ -126,7 +126,7 @@ async def test_explicit_stealth_type_reaches_session_creation(monkeypatch):
             _sdk_config_response(),
             _FakeResponse(
                 json_data={
-                    "session_id": "kernel-test",
+                    "session_id": "stealth-test",
                     "browser_window_id": "kernel-window",
                 }
             ),
@@ -336,11 +336,11 @@ async def test_cloud_browser_async_startup_waits_for_backend_window(monkeypatch)
             _sdk_config_response(),
             _FakeResponse(
                 status=202,
-                json_data={"session_id": "kernel-test", "status": "starting"},
+                json_data={"session_id": "stealth-test", "status": "starting"},
             ),
             _FakeResponse(
                 json_data={
-                    "session_id": "kernel-test",
+                    "session_id": "stealth-test",
                     "status": "ready",
                     "browser_window_id": "kernel-window",
                 }
@@ -353,7 +353,7 @@ async def test_cloud_browser_async_startup_waits_for_backend_window(monkeypatch)
     await env.start()
     assert env.browser_window_id == "kernel-window"
     assert (
-        "/cloud-browser/session-connection?session_id=kernel-test"
+        "/cloud-browser/session-connection?session_id=stealth-test"
         in fetch.await_args.args[0]
     )
 
@@ -366,9 +366,9 @@ async def test_cloud_browser_async_failure_stops_reserved_session(monkeypatch):
             _sdk_config_response(),
             _FakeResponse(
                 status=202,
-                json_data={"session_id": "kernel-test", "status": "starting"},
+                json_data={"session_id": "stealth-test", "status": "starting"},
             ),
-            _FakeResponse(json_data={"session_id": "kernel-test", "status": "failed"}),
+            _FakeResponse(json_data={"session_id": "stealth-test", "status": "failed"}),
         ]
     )
     narada_pkg, module = _import_pyodide_narada(monkeypatch, pyfetch=fetch)
@@ -378,7 +378,7 @@ async def test_cloud_browser_async_failure_stops_reserved_session(monkeypatch):
     env = narada_pkg.CloudBrowserEnvironment(api_key="test-key")
     with pytest.raises(RuntimeError, match="startup failed"):
         await env.start()
-    assert stop.await_args.kwargs["session_id"] == "kernel-test"
+    assert stop.await_args.kwargs["session_id"] == "stealth-test"
     assert stop.await_args.kwargs["status"] == "failed"
 
 

@@ -84,7 +84,7 @@ async def test_explicit_stealth_type_is_sent_without_changing_execution_mode(
 
     client = _FakeClientSession(
         {
-            "session_id": "kernel-test",
+            "session_id": "stealth-test",
             "browser_window_id": "kernel-window",
             "cdp_websocket_url": "wss://api.example/automation",
             "login_url": "",
@@ -120,11 +120,11 @@ async def test_backend_initialized_browser_polls_without_playwright_bootstrap(
 
     class Client(_FakeClientSession):
         def get(self, url, **kwargs):
-            assert kwargs["params"] == {"session_id": "kernel-test"}
+            assert kwargs["params"] == {"session_id": "stealth-test"}
             return _FakeResponse(
                 {
                     "status": "ready",
-                    "session_id": "kernel-test",
+                    "session_id": "stealth-test",
                     "browser_window_id": "kernel-window",
                     "cdp_websocket_url": "wss://api.example/automation",
                     "login_url": "",
@@ -132,7 +132,7 @@ async def test_backend_initialized_browser_polls_without_playwright_bootstrap(
                 }
             )
 
-    client = Client({"status": "starting", "session_id": "kernel-test"})
+    client = Client({"status": "starting", "session_id": "stealth-test"})
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: client)
     monkeypatch.setattr(environment_module.asyncio, "sleep", AsyncMock())
     env = CloudBrowserEnvironment(auth_headers={"x-api-key": "test"})
@@ -147,7 +147,7 @@ async def test_backend_initialized_browser_polls_without_playwright_bootstrap(
     env._ensure_initialized = AsyncMock()
     await env.reset_agent_state()
     assert client.posts[-1]["json"] == {
-        "session_id": "kernel-test",
+        "session_id": "stealth-test",
         "browser_window_id": "kernel-window",
     }
 
@@ -156,7 +156,7 @@ async def test_backend_initialized_browser_polls_without_playwright_bootstrap(
 async def test_async_startup_cancellation_retains_session_id_for_cleanup(monkeypatch):
     import narada.environment as environment_module
 
-    client = _FakeClientSession({"status": "starting", "session_id": "kernel-test"})
+    client = _FakeClientSession({"status": "starting", "session_id": "stealth-test"})
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: client)
     monkeypatch.setattr(
         environment_module.asyncio,
@@ -170,7 +170,7 @@ async def test_async_startup_cancellation_retains_session_id_for_cleanup(monkeyp
     env._stop_playwright = AsyncMock()
     with pytest.raises(asyncio.CancelledError):
         await env._initialize()
-    assert stop.await_args.kwargs["session_id"] == "kernel-test"
+    assert stop.await_args.kwargs["session_id"] == "stealth-test"
     assert stop.await_args.kwargs["status"] == "failed"
 
 
