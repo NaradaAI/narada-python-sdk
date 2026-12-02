@@ -2466,7 +2466,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
         config: BrowserConfig | None = None,
         session_name: str | None = None,
         session_timeout: int | None = None,
-        browser_provider: Literal["agentcore", "kernel"] = "agentcore",
+        browser_type: Literal["standard", "stealth"] = "standard",
         api_key: str | None = None,
         auth_headers: dict[str, str] | None = None,
     ) -> None:
@@ -2475,9 +2475,9 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             auth_headers=auth_headers,
         )
         self._config = config or BrowserConfig()
-        if browser_provider not in ("agentcore", "kernel"):
-            raise ValueError("Unsupported cloud browser provider")
-        self._browser_provider = browser_provider
+        if browser_type not in ("standard", "stealth"):
+            raise ValueError("Unsupported cloud browser type")
+        self._browser_type = browser_type
         self._session_name = session_name
         self._session_timeout = session_timeout
         self._session_id: str | None = None
@@ -2555,8 +2555,8 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
             "session_name": self._session_name,
             "session_timeout": self._session_timeout,
         }
-        if self._browser_provider != "agentcore":
-            request_body["browser_provider"] = self._browser_provider
+        if self._browser_type != "standard":
+            request_body["browser_type"] = self._browser_type
         if self._config.proxy is not None:
             request_body["proxy"] = self._config.proxy._cloud_browser_payload()
 

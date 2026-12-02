@@ -77,7 +77,7 @@ class _RemoteDispatchFakeClientSession:
 
 
 @pytest.mark.asyncio
-async def test_explicit_kernel_provider_is_sent_without_changing_execution_mode(
+async def test_explicit_stealth_type_is_sent_without_changing_execution_mode(
     monkeypatch,
 ):
     import narada.environment as environment_module
@@ -94,21 +94,21 @@ async def test_explicit_kernel_provider_is_sent_without_changing_execution_mode(
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: client)
     env = CloudBrowserEnvironment(
         auth_headers={"x-api-key": "test"},
-        browser_provider="kernel",
+        browser_type="stealth",
         config=BrowserConfig(interactive=False),
     )
     env._stop_playwright = AsyncMock()
     env._initialize_cloud_browser_window = AsyncMock()
     await env._initialize_once()
-    assert client.posts[0]["json"]["browser_provider"] == "kernel"
+    assert client.posts[0]["json"]["browser_type"] == "stealth"
     assert env.browser_window_id == "kernel-window"
     env._initialize_cloud_browser_window.assert_not_awaited()
 
 
-def test_unknown_cloud_browser_provider_is_rejected():
-    with pytest.raises(ValueError, match="Unsupported cloud browser provider"):
+def test_unknown_cloud_browser_type_is_rejected():
+    with pytest.raises(ValueError, match="Unsupported cloud browser type"):
         CloudBrowserEnvironment(
-            auth_headers={"x-api-key": "test"}, browser_provider="unknown"
+            auth_headers={"x-api-key": "test"}, browser_type="unknown"
         )
 
 

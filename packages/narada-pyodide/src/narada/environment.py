@@ -1111,7 +1111,7 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
         *,
         session_name: str | None = None,
         session_timeout: int | None = None,
-        browser_provider: Literal["agentcore", "kernel"] = "agentcore",
+        browser_type: Literal["standard", "stealth"] = "standard",
         api_key: str | None = None,
         user_id: str | None = None,
         env: Literal["prod", "dev", None] = None,
@@ -1121,9 +1121,9 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
             user_id=user_id,
             env=env,
         )
-        if browser_provider not in ("agentcore", "kernel"):
-            raise ValueError("Unsupported cloud browser provider")
-        self._browser_provider = browser_provider
+        if browser_type not in ("standard", "stealth"):
+            raise ValueError("Unsupported cloud browser type")
+        self._browser_type = browser_type
         self._session_name = session_name
         self._session_timeout = session_timeout
         self._session_id: str | None = None
@@ -1145,7 +1145,7 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
                 session_name=self._session_name,
                 session_timeout=self._session_timeout,
                 require_extension=True,
-                browser_provider=self._browser_provider,
+                browser_type=self._browser_type,
             )
         self._browser_window_id = response_data["browser_window_id"]
         self._session_id = response_data["session_id"]
@@ -1250,7 +1250,7 @@ async def _create_and_initialize_cloud_browser_session(
     session_name: str | None,
     session_timeout: int | None,
     require_extension: bool,
-    browser_provider: Literal["agentcore", "kernel"] = "agentcore",
+    browser_type: Literal["standard", "stealth"] = "standard",
 ) -> dict[str, Any]:
     endpoint_url = (
         f"{base_url}/cloud-browser/create-and-initialize-cloud-browser-session"
@@ -1260,8 +1260,8 @@ async def _create_and_initialize_cloud_browser_session(
         "session_timeout": session_timeout,
         "require_extension": require_extension,
     }
-    if browser_provider != "agentcore":
-        request_body["browser_provider"] = browser_provider
+    if browser_type != "standard":
+        request_body["browser_type"] = browser_type
     initiator_remote_dispatch_request_id = os.environ.get(
         "NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", ""
     ).strip()
