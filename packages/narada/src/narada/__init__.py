@@ -1,6 +1,7 @@
 from narada_core.actions.models import (
     CriticResult,
     HitlInputMetadata,
+    MatchingElementResult,
     PressKeyEventItem,
     UploadedFileVariable,
 )
@@ -82,6 +83,7 @@ __all__ = [
     "LambdaEnvironment",
     "LOG_FORMAT",
     "ManagedVectorStore",
+    "MatchingElementResult",
     "NaradaError",
     "NaradaExtensionMissingError",
     "NaradaExtensionUnauthenticatedError",
