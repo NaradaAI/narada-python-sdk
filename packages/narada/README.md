@@ -158,12 +158,36 @@ when you intend to match without a text constraint.
 This version introduces a non-backward-compatible, agent-centered API:
 
 - Create an execution target with an environment, such as `BrowserEnvironment`,
-  `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, or `LambdaEnvironment`.
+  `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, `LambdaEnvironment`, or
+  `WorkerEnvironment`.
 - Create an `Agent(environment=env, kind=...)` and call `await agent.run(prompt=...)`.
 - Browser actions such as `go_to_url`, `agentic_selector`, and sheet operations are now methods on
   `Agent`.
 - Environments keep lifecycle/bookkeeping APIs such as `start()`, `close()`,
   `browser_window_id`, and `cloud_browser_session_id`.
+
+## Onprem worker
+
+`WorkerEnvironment` sends the default Operator agent through a customer Control
+Room to one enrolled worker. The Python process does not launch Chrome; the
+worker uses its current website tab.
+
+```python
+from narada import Agent, WorkerEnvironment
+
+worker = WorkerEnvironment(
+    worker_id="<worker UUID>",
+    api_key="<local Control Room SDK key>",
+    base_url="http://<control-room-host>:8768",
+)
+result = await Agent(environment=worker).run("Summarize the page")
+print(result.text)
+```
+
+The first onprem version supports this default Operator run only. Control Room
+rejects other run options and direct SDK browser actions are unavailable. A
+Control Room administrator issues the local SDK key; see that installation's
+Python SDK access guide for setup.
 
 ## Features
 

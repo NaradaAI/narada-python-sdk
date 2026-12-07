@@ -16,6 +16,7 @@ from narada import (
     Guardrails,
     ManagedVectorStore,
     ReasoningEffort,
+    WorkerEnvironment,
 )
 from narada.environment import BaseBrowserEnvironment
 from narada_core.actions.models import CloseTabRequest, CloseTabResponse
@@ -45,6 +46,8 @@ class _FakeResponse:
 class _RemoteDispatchFakeClientSession:
     def __init__(self) -> None:
         self.dispatched_bodies: list[dict[str, Any]] = []
+        self.dispatched_headers: list[dict[str, str]] = []
+        self.polled_headers: list[dict[str, str]] = []
         self.finalized_urls: list[str] = []
         self.finalization_response = _FakeResponse(
             {
@@ -67,6 +70,7 @@ class _RemoteDispatchFakeClientSession:
     def post(self, url: str, **kwargs: Any) -> _FakeResponse:
         if url.endswith("/remote-dispatch"):
             self.dispatched_bodies.append(kwargs["json"])
+            self.dispatched_headers.append(kwargs["headers"].copy())
             return _FakeResponse({"requestId": f"req-{len(self.dispatched_bodies)}"})
         if url.endswith("/operator-memory/finalize"):
             assert set(kwargs) == {"headers"}
@@ -79,6 +83,7 @@ class _RemoteDispatchFakeClientSession:
             raise AssertionError(f"Unexpected GET URL: {url}")
 
         self._poll_count += 1
+        self.polled_headers.append(kwargs["headers"].copy())
         return _FakeResponse(
             {
                 "status": self.poll_status,
@@ -105,6 +110,38 @@ class _CountingEnvironment(Environment):
 
     async def _initialize(self) -> None:
         self.initialize_count += 1
+
+
+@pytest.mark.asyncio
+async def test_worker_environment_reuses_dispatch_and_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    fake_session = _RemoteDispatchFakeClientSession()
+    monkeypatch.setattr(
+        environment_module.aiohttp, "ClientSession", lambda: fake_session
+    )
+    supplied_headers = {"x-api-key": "local-key"}
+    worker_id = "15d34be6-bd45-511a-b438-e97667164995"
+    worker = WorkerEnvironment(
+        worker_id=worker_id,
+        auth_headers=supplied_headers,
+        base_url="http://control-room/fast/v2/",
+    )
+
+    response = await Agent(environment=worker).run("Summarize the page")
+
+    assert response.text == "ok-1"
+    assert fake_session.dispatched_bodies == [
+        {"prompt": "/Operator Summarize the page", "timeZone": "America/Los_Angeles"}
+    ]
+    assert fake_session.dispatched_headers == [
+        {"x-api-key": "local-key", "x-narada-worker-id": worker_id}
+    ]
+    assert fake_session.polled_headers == fake_session.dispatched_headers
+    assert supplied_headers == {"x-api-key": "local-key"}
+    assert worker._base_url == "http://control-room/fast/v2"
 
 
 @pytest.mark.asyncio

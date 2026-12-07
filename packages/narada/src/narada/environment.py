@@ -37,7 +37,7 @@ from typing import (
     override,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiohttp
 from narada_core.actions.models import (
@@ -1254,6 +1254,46 @@ class Environment(ABC):
 
         assert response.data is not None
         return response_model.model_validate_json(response.data)
+
+
+class WorkerEnvironment(Environment):
+    """Run agents on one enrolled on-premises worker through Control Room."""
+
+    def __init__(
+        self,
+        *,
+        worker_id: str,
+        base_url: str,
+        api_key: str | None = None,
+        auth_headers: dict[str, str] | None = None,
+    ) -> None:
+        if not base_url or not base_url.strip():
+            raise ValueError("base_url is required for WorkerEnvironment")
+        parsed_url = urlsplit(base_url)
+        if (
+            parsed_url.scheme not in {"http", "https"}
+            or not parsed_url.netloc
+            or parsed_url.username
+            or parsed_url.password
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ValueError("base_url must be an HTTP or HTTPS Control Room URL")
+        identifier = UUID(worker_id)
+        if str(identifier) != worker_id:
+            raise ValueError("worker_id must be a canonical UUID")
+        super().__init__(
+            api_key=api_key,
+            auth_headers=auth_headers.copy() if auth_headers is not None else None,
+            base_url=base_url,
+        )
+        self._base_url = self._base_url.rstrip("/")
+        self.worker_id = worker_id
+        self._auth_headers["x-narada-worker-id"] = worker_id
+
+    @property
+    def _validates_sdk_config(self) -> bool:
+        return False
 
 
 class BaseBrowserEnvironment(Environment):

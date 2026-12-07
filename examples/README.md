@@ -65,6 +65,7 @@ uv run python examples/01_getting_started/01_run_your_first_task.py
 | [`04_route_traffic_through_a_proxy.py`](05_browser_setups/04_route_traffic_through_a_proxy.py) | Route all browser traffic through an HTTP/SOCKS proxy. |
 | [`05_split_script_browser_handoff.py`](05_browser_setups/05_split_script_browser_handoff.py) | Start a browser in one process, then reuse and close it from later processes. |
 | [`06_route_cloud_browser_traffic_through_a_proxy.py`](05_browser_setups/06_route_cloud_browser_traffic_through_a_proxy.py) | Route an SDK-owned AgentCore Browser session through an HTTP proxy. |
+| [`07_run_on_an_onprem_worker.py`](05_browser_setups/07_run_on_an_onprem_worker.py) | Run the default Operator on a connected onprem worker through Control Room. Set `NARADA_WORKER_ID` and the local `NARADA_API_KEY` before running; use the Control Room's private URL when it is on another machine. |
 
 ## 06 — Page actions
 
