@@ -2588,24 +2588,41 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
 
         self._session_id = response_data["session_id"]
         if response_data.get("status") == "starting":
+            poll_delay = 1
             async with asyncio.timeout(660), aiohttp.ClientSession() as session:
                 while response_data.get("status") == "starting":
-                    await asyncio.sleep(1)
-                    async with session.get(
-                        f"{self._base_url}/cloud-browser/session-connection",
-                        params={"session_id": self._session_id},
-                        headers=self._auth_headers,
-                        timeout=aiohttp.ClientTimeout(total=30),
-                    ) as response:
-                        if not response.ok:
-                            raise NaradaInitializationError(
-                                "Could not read cloud browser startup status"
-                            )
-                        response_data = await response.json()
-                        if response_data.get("session_id") != self._session_id:
-                            raise NaradaInitializationError(
-                                "Cloud browser startup returned a different session"
-                            )
+                    await asyncio.sleep(poll_delay)
+                    try:
+                        async with session.get(
+                            f"{self._base_url}/cloud-browser/session-connection",
+                            params={"session_id": self._session_id},
+                            headers=self._auth_headers,
+                            timeout=aiohttp.ClientTimeout(total=30),
+                        ) as response:
+                            if response.status >= 500 or response.status in (408, 429):
+                                poll_delay = min(poll_delay * 2, 5)
+                                continue
+                            if not response.ok:
+                                error = NaradaInitializationError(
+                                    "Could not read cloud browser startup status"
+                                )
+                                error.status_code = response.status  # type: ignore[attr-defined]
+                                raise error
+                            next_status = await response.json()
+                    except (
+                        aiohttp.ClientConnectionError,
+                        aiohttp.ClientPayloadError,
+                        TimeoutError,
+                    ):
+                        # A backend restart must keep polling the acknowledged reservation.
+                        poll_delay = min(poll_delay * 2, 5)
+                        continue
+                    if next_status.get("session_id") != self._session_id:
+                        raise NaradaInitializationError(
+                            "Cloud browser startup returned a different session"
+                        )
+                    response_data = next_status
+                    poll_delay = 1
         if response_data.get("status") == "failed":
             raise NaradaInitializationError("Cloud browser startup failed")
 

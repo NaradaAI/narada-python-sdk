@@ -1302,26 +1302,41 @@ async def _create_and_initialize_cloud_browser_session(
     if result.get("status") == "starting":
         reserved_session_id = result["session_id"]
         try:
+            poll_delay = 1
             async with asyncio.timeout(660):
                 while result.get("status") == "starting":
-                    await asyncio.sleep(1)
-                    status_response = await pyfetch(
-                        _build_cloud_browser_url(
-                            base_url,
-                            "/cloud-browser/session-connection",
-                            params={"session_id": result["session_id"]},
-                        ),
-                        headers=auth_headers,
-                    )
+                    await asyncio.sleep(poll_delay)
+                    try:
+                        async with asyncio.timeout(30):
+                            status_response = await pyfetch(
+                                _build_cloud_browser_url(
+                                    base_url,
+                                    "/cloud-browser/session-connection",
+                                    params={"session_id": reserved_session_id},
+                                ),
+                                headers=auth_headers,
+                            )
+                    except (OSError, TimeoutError):
+                        # A backend restart must keep polling the acknowledged reservation.
+                        poll_delay = min(poll_delay * 2, 5)
+                        continue
+                    if status_response.status >= 500 or status_response.status in (
+                        408,
+                        429,
+                    ):
+                        poll_delay = min(poll_delay * 2, 5)
+                        continue
                     if not status_response.ok:
                         raise RuntimeError(
                             "Could not read cloud browser startup status"
                         )
-                    result = await status_response.json()
-                    if result.get("session_id") != reserved_session_id:
+                    next_status = await status_response.json()
+                    if next_status.get("session_id") != reserved_session_id:
                         raise RuntimeError(
                             "Cloud browser startup returned a different session"
                         )
+                    result = next_status
+                    poll_delay = 1
                 if result.get("status") == "failed":
                     raise RuntimeError("Cloud browser startup failed")
         except BaseException:

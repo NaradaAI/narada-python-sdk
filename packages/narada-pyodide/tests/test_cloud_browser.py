@@ -359,6 +359,78 @@ async def test_cloud_browser_async_startup_waits_for_backend_window(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_cloud_browser_poll_survives_backend_restart(monkeypatch):
+    monkeypatch.setenv("NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", "request-test")
+    fetch = AsyncMock(
+        side_effect=[
+            _sdk_config_response(),
+            _FakeResponse(
+                status=202,
+                json_data={"session_id": "stealth-test", "status": "starting"},
+            ),
+            OSError("backend offline"),
+            _FakeResponse(ok=False, status=503),
+            _FakeResponse(
+                json_data={
+                    "session_id": "stealth-test",
+                    "status": "ready",
+                    "browser_window_id": "window",
+                }
+            ),
+        ]
+    )
+    pkg, module = _import_pyodide_narada(monkeypatch, pyfetch=fetch)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    stop = AsyncMock()
+    monkeypatch.setattr(module, "_stop_cloud_browser_session", stop)
+    env = pkg.CloudBrowserEnvironment(api_key="test-key")
+    await env.start()
+    assert env.browser_window_id == "window"
+    calls = fetch.await_args_list
+    assert sum(c.kwargs.get("method") == "POST" for c in calls) == 1
+    assert all("session_id=stealth-test" in c.args[0] for c in calls[2:])
+    stop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["forbidden", "different-session", "cancelled"])
+async def test_cloud_browser_fatal_poll_cleans_original_reservation(
+    monkeypatch, outcome
+):
+    import asyncio
+
+    monkeypatch.setenv("NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", "request-test")
+    result = {
+        "forbidden": _FakeResponse(ok=False, status=403),
+        "different-session": _FakeResponse(
+            json_data={"session_id": "other", "status": "ready"}
+        ),
+        "cancelled": asyncio.CancelledError(),
+    }[outcome]
+    fetch = AsyncMock(
+        side_effect=[
+            _sdk_config_response(),
+            _FakeResponse(
+                status=202,
+                json_data={"session_id": "stealth-test", "status": "starting"},
+            ),
+            result,
+        ]
+    )
+    pkg, module = _import_pyodide_narada(monkeypatch, pyfetch=fetch)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    stop = AsyncMock()
+    monkeypatch.setattr(module, "_stop_cloud_browser_session", stop)
+    env = pkg.CloudBrowserEnvironment(api_key="test-key")
+    with pytest.raises(
+        asyncio.CancelledError if outcome == "cancelled" else RuntimeError
+    ):
+        await env.start()
+    assert stop.await_args.kwargs["session_id"] == "stealth-test"
+    assert stop.await_args.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_cloud_browser_async_failure_stops_reserved_session(monkeypatch):
     monkeypatch.setenv("NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", "request-test")
     fetch = AsyncMock(

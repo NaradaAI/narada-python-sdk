@@ -153,6 +153,73 @@ async def test_backend_initialized_browser_polls_without_playwright_bootstrap(
 
 
 @pytest.mark.asyncio
+async def test_startup_poll_survives_backend_restart_without_reserving_again(
+    monkeypatch,
+):
+    import narada.environment as module
+
+    unavailable = _FakeResponse({})
+    unavailable.status, unavailable.ok = 503, False
+    ready = _FakeResponse(
+        {
+            "status": "ready",
+            "session_id": "stealth-test",
+            "browser_window_id": "window",
+            "cdp_websocket_url": "ws://test",
+            "login_url": "",
+            "cdp_auth_headers": {},
+        }
+    )
+
+    class Client(_FakeClientSession):
+        get = Mock(
+            side_effect=[module.aiohttp.ClientConnectionError(), unavailable, ready]
+        )
+
+    client = Client({"status": "starting", "session_id": "stealth-test"})
+    monkeypatch.setattr(module.aiohttp, "ClientSession", lambda: client)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    stop = AsyncMock()
+    monkeypatch.setattr(module, "_stop_cloud_browser_session", stop)
+    env = CloudBrowserEnvironment(auth_headers={"x-api-key": "test"})
+    env._stop_playwright = AsyncMock()
+    await env._initialize()
+    assert len(client.posts) == 1
+    assert env.cloud_browser_session_id == "stealth-test"
+    assert client.get.call_count == 3
+    assert all(
+        c.kwargs["params"] == {"session_id": "stealth-test"}
+        for c in client.get.call_args_list
+    )
+    stop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_startup_poll_forbidden_stops_reservation_without_retrying_create(
+    monkeypatch,
+):
+    import narada.environment as module
+
+    forbidden = _FakeResponse({})
+    forbidden.status, forbidden.ok = 403, False
+
+    class Client(_FakeClientSession):
+        get = Mock(return_value=forbidden)
+
+    client = Client({"status": "starting", "session_id": "stealth-test"})
+    monkeypatch.setattr(module.aiohttp, "ClientSession", lambda: client)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    stop = AsyncMock()
+    monkeypatch.setattr(module, "_stop_cloud_browser_session", stop)
+    env = CloudBrowserEnvironment(auth_headers={"x-api-key": "test"})
+    env._stop_playwright = AsyncMock()
+    with pytest.raises(NaradaInitializationError, match="startup status"):
+        await env._initialize()
+    assert len(client.posts) == 1
+    assert stop.await_args.kwargs["session_id"] == "stealth-test"
+
+
+@pytest.mark.asyncio
 async def test_async_startup_cancellation_retains_session_id_for_cleanup(monkeypatch):
     import narada.environment as environment_module
 
