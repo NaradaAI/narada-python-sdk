@@ -240,6 +240,7 @@ async def test_control_room_environment_runs_browser_actions(
                 "execute_javascript_on_page": {"result": 42},
                 "press_key": None,
                 "agentic_selector": {"value": "Record"},
+                "wait_for_element": {"found": True},
             }
             data = json.dumps(data_by_type[action_type])
             return _FakeResponse({"status": "success", "data": data})
@@ -269,6 +270,9 @@ async def test_control_room_environment_runs_browser_actions(
             fallback_operator_query="Read record",
         )
     ).value == "Record"
+    assert await agent.wait_for_element(
+        selectors={"id": "record"}, state="visible", timeout=1000
+    )
 
     assert [call["json"]["action"] for call in session.actions] == [
         {"type": "get_url"},
@@ -293,12 +297,18 @@ async def test_control_room_environment_runs_browser_actions(
             "fallback_agent_type": "operator",
             "fallback_speed": "standard",
         },
+        {
+            "type": "wait_for_element",
+            "selectors": {"id": {"value": "record"}},
+            "state": "visible",
+            "timeout": 1000,
+        },
     ]
     assert all(
         call["headers"]["x-narada-worker-id"] == control_room.worker_id
         for call in session.actions
     )
-    assert session.polls == {f"action-{index}": 2 for index in range(1, 11)}
+    assert session.polls == {f"action-{index}": 2 for index in range(1, 12)}
 
 
 @pytest.mark.asyncio

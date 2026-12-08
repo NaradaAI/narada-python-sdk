@@ -18,6 +18,13 @@ async def main() -> None:
     await agent.go_to_url(url="https://example.com/", new_tab=True)
     print("go_to_url: opened Example Domain in a new tab", flush=True)
 
+    found = await agent.wait_for_element(
+        selectors={"tag_name": "body"}, state="visible", timeout=5000
+    )
+    if not found:
+        raise RuntimeError("wait_for_element did not find the page body")
+    print("wait_for_element: page body is visible", flush=True)
+
     full_html = await agent.get_full_html()
     print(f"get_full_html: {len(full_html.html)} characters", flush=True)
 

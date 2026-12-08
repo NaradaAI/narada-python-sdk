@@ -191,14 +191,19 @@ print(answer.text)
 agent = Agent(environment=control_room)
 print((await agent.get_url()).url)
 await agent.go_to_url(url="https://example.com")
+print(await agent.wait_for_element(
+    selectors={"tag_name": "body"}, state="visible", timeout=5000
+))
 ```
 
 The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent as
 an independent prompt; it does not continue a Control Room chat thread. Control
 Room rejects other agent kinds and run options. Direct SDK browser actions support
 `get_url()`, `go_to_url()`, `close_tab()`, `get_full_html()`, `get_simplified_html()`,
-`get_screenshot()`, `execute_javascript_on_page()`, `press_key()`, and
-`agentic_selector()`. A Control Room administrator issues the
+`get_screenshot()`, `execute_javascript_on_page()`, `press_key()`,
+`wait_for_element()`, and `agentic_selector()`. `wait_for_element()` supports
+visible and hidden states and returns `False` when its timeout expires. A
+Control Room administrator issues the
 local SDK key; see that installation's Python SDK access guide for setup.
 By default, onprem `go_to_url()` updates the current tab; `new_tab=True` opens a
 new active tab. `close_tab()` closes the current tab when another tab remains in

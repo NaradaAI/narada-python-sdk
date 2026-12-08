@@ -1345,6 +1345,7 @@ class ControlRoomEnvironment(Environment):
             "execute_javascript_on_page",
             "press_key",
             "agentic_selector",
+            "wait_for_element",
         }:
             raise NaradaError(f"ControlRoomEnvironment does not support {request.name}")
         if timeout is not None and timeout <= 0:
