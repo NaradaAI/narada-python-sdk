@@ -1074,6 +1074,21 @@ class Environment(ABC):
                         json=body,
                         timeout=aiohttp.ClientTimeout(total=timeout),
                     ) as resp:
+                        if resp.status >= 400:
+                            try:
+                                error_body = await resp.json()
+                            except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                                error_body = None
+                            if isinstance(error_body, dict) and isinstance(
+                                error_body.get("detail"), str
+                            ):
+                                raise aiohttp.ClientResponseError(
+                                    resp.request_info,
+                                    resp.history,
+                                    status=resp.status,
+                                    message=error_body["detail"],
+                                    headers=resp.headers,
+                                )
                         resp.raise_for_status()
                         request_id = (await resp.json())["requestId"]
 

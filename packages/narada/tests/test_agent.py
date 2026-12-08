@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
 from narada import (
     Agent,
@@ -142,6 +144,42 @@ async def test_worker_environment_reuses_dispatch_and_polling(
     assert fake_session.polled_headers == fake_session.dispatched_headers
     assert supplied_headers == {"x-api-key": "local-key"}
     assert worker._base_url == "http://control-room/fast/v2"
+
+
+@pytest.mark.asyncio
+async def test_worker_environment_shows_control_room_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    class RejectedResponse(_FakeResponse):
+        status = 409
+        request_info = SimpleNamespace(real_url="http://control-room/remote-dispatch")
+        history: tuple[()] = ()
+        headers: dict[str, str] = {}
+
+        def raise_for_status(self) -> None:
+            raise aiohttp.ClientResponseError(
+                self.request_info, self.history, status=self.status, message="Conflict"
+            )
+
+    session = _RemoteDispatchFakeClientSession()
+    rejection = RejectedResponse(
+        {"code": "worker_not_ready", "detail": "Worker has no ready extension runtime"}
+    )
+    session.post = lambda url, **kwargs: rejection  # type: ignore[method-assign]
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
+
+    worker = WorkerEnvironment(
+        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+        api_key="local-key",
+        base_url="http://control-room",
+    )
+    with pytest.raises(
+        aiohttp.ClientResponseError, match="Worker has no ready extension runtime"
+    ) as error:
+        await Agent(environment=worker).run("Summarize the page")
+    assert error.value.status == 409
 
 
 @pytest.mark.asyncio
