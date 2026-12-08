@@ -86,9 +86,10 @@ from playwright.async_api import (
     async_playwright,
 )
 from playwright.async_api._context_manager import PlaywrightContextManager
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from rich.console import Console
 
+from narada._http import ApiErrorPayload, _raise_for_status
 from narada._logging import log_duration
 from narada._request_stop import _RequestStopResult, _stop_browser_request
 from narada.config import BrowserConfig, ProxyConfig
@@ -462,28 +463,6 @@ def _with_query_params(url: str, params: Mapping[str, str | None]) -> str:
     )
 
 
-class ApiErrorPayload(BaseModel):
-    detail: Any | None = None
-
-    @classmethod
-    def from_error_text(cls, error_text: str | None) -> ApiErrorPayload:
-        if not error_text:
-            return cls()
-
-        try:
-            return cls.model_validate_json(error_text)
-        except ValidationError:
-            try:
-                body = json.loads(error_text)
-            except (ValueError, TypeError):
-                return cls()
-
-            if isinstance(body, dict):
-                return cls(detail=body.get("detail", body))
-
-            return cls()
-
-
 class _BrowserInitializationHelper:
     def __init__(self, *, console: Console) -> None:
         self._console = console
@@ -770,6 +749,8 @@ class Environment(ABC):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=self._auth_headers) as resp:
+                    if resp.status == HTTPStatus.FORBIDDEN:
+                        await _raise_for_status(resp)
                     if not resp.ok:
                         logger.warning(
                             "Failed to fetch SDK config: %s %s",
@@ -779,6 +760,11 @@ class Environment(ABC):
                         return None
 
                     return _SdkConfig.model_validate(await resp.json())
+        except aiohttp.ClientResponseError as e:
+            if e.status == HTTPStatus.FORBIDDEN:
+                raise
+            logger.warning("Failed to fetch SDK config: %s", e)
+            return None
         except Exception as e:
             logger.warning("Failed to fetch SDK config: %s", e)
             return None
@@ -813,7 +799,7 @@ class Environment(ABC):
                 headers=self._auth_headers,
                 json={"filename": filename},
             ) as resp:
-                resp.raise_for_status()
+                await _raise_for_status(resp)
                 resp_json = await resp.json()
 
             presigned_post = _PresignedPost.model_validate(resp_json)
@@ -1074,7 +1060,7 @@ class Environment(ABC):
                         json=body,
                         timeout=aiohttp.ClientTimeout(total=timeout),
                     ) as resp:
-                        resp.raise_for_status()
+                        await _raise_for_status(resp)
                         request_id = (await resp.json())["requestId"]
 
                 await self._internal_on_request_submitted(request_id)
@@ -1088,7 +1074,7 @@ class Environment(ABC):
                             headers=self._auth_headers,
                             timeout=aiohttp.ClientTimeout(total=deadline - now),
                         ) as resp:
-                            resp.raise_for_status()
+                            await _raise_for_status(resp)
                             response: _RemoteDispatchPollResponse = await resp.json()
 
                         response["requestId"] = request_id
@@ -1154,7 +1140,7 @@ class Environment(ABC):
                     "/operator-memory/finalize",
                     headers=self._auth_headers,
                 ) as result:
-                    result.raise_for_status()
+                    await _raise_for_status(result)
                     receipt = await result.json()
                 outcome = OperatorMemoryOutcome.model_validate(receipt)
                 if outcome.outcome not in ("reused", "published"):
@@ -1240,7 +1226,7 @@ class Environment(ABC):
                 ) as resp:
                     if resp.status == HTTPStatus.GATEWAY_TIMEOUT:
                         raise NaradaTimeoutError
-                    resp.raise_for_status()
+                    await _raise_for_status(resp)
                     resp_json = await resp.json()
 
             response = ExtensionActionResponse.model_validate(resp_json)
@@ -2516,7 +2502,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
                 },
                 timeout=aiohttp.ClientTimeout(total=45),
             ) as response:
-                response.raise_for_status()
+                await _raise_for_status(response)
 
     async def _initialize(self) -> None:
         """Create a cloud browser session and initialize the browser extension.
@@ -2933,7 +2919,7 @@ async def _fetch_presigned_download_url(
         headers=auth_headers,
         timeout=timeout,
     ) as resp:
-        resp.raise_for_status()
+        await _raise_for_status(resp)
         data = await resp.json()
         return data["presigned_url"]
 
@@ -2953,7 +2939,7 @@ async def _get_cloud_browser_downloads(
             headers=auth_headers,
             timeout=timeout,
         ) as resp:
-            resp.raise_for_status()
+            await _raise_for_status(resp)
             data = await resp.json()
         files = data.get("downloaded_files") or []
         if not files:
