@@ -41,11 +41,11 @@ from narada.environment import (
     BaseBrowserEnvironment,
     BrowserEnvironment,
     CloudBrowserEnvironment,
+    ControlRoomEnvironment,
     Environment,
     LambdaEnvironment,
     RemoteBrowserEnvironment,
     SessionDownloadItem,
-    WorkerEnvironment,
 )
 from narada.google_drive import GoogleDriveClient
 from narada.responses import AgentResponse, OperatorMemoryOutcome
@@ -65,8 +65,8 @@ __all__ = [
     "BrowserConfig",
     "BrowserEnvironment",
     "CloudBrowserEnvironment",
+    "ControlRoomEnvironment",
     "VectorStore",
-    "WorkerEnvironment",
     "CriticConfig",
     "CriticResult",
     "download_file",

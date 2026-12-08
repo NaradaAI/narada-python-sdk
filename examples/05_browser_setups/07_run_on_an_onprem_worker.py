@@ -1,17 +1,64 @@
 import asyncio
 import os
 
-from narada import Agent, WorkerEnvironment
+from narada import Agent, AgentKind, ControlRoomEnvironment
 
 
 async def main() -> None:
-    worker = WorkerEnvironment(
+    control_room = ControlRoomEnvironment(
         worker_id=os.environ["NARADA_WORKER_ID"],
         api_key=os.environ["NARADA_API_KEY"],
         base_url="http://127.0.0.1:8768",
     )
-    result = await Agent(environment=worker).run("Summarize the current page")
-    print(result.text)
+    agent = Agent(environment=control_room, kind=AgentKind.PRODUCTIVITY)
+
+    current_url = (await agent.get_url()).url
+    print(f"get_url: {current_url}", flush=True)
+
+    await agent.go_to_url(url="https://example.com/")
+    print("go_to_url: opened Example Domain", flush=True)
+
+    full_html = await agent.get_full_html()
+    print(f"get_full_html: {len(full_html.html)} characters", flush=True)
+
+    simplified_html = await agent.get_simplified_html()
+    print(f"get_simplified_html: {len(simplified_html.html)} characters", flush=True)
+
+    title = await agent.execute_javascript_on_page(code="document.title")
+    print(f"execute_javascript_on_page: title={title!r}", flush=True)
+
+    selected = await agent.agentic_selector(
+        action={"type": "get_text"},
+        selectors={"tag_name": "body"},
+        fallback_operator_query="Read the page text",
+    )
+    print(f"agentic_selector: {selected.value!r}", flush=True)
+
+    screenshot = await agent.get_screenshot()
+    print(
+        f"get_screenshot: {screenshot.name} ({screenshot.mime_type}, "
+        f"{len(screenshot.base64_content)} base64 characters)",
+        flush=True,
+    )
+
+    result = await agent.run("Summarize the current page")
+    print(f"Agent.run: {result.text}", flush=True)
+
+    await agent.go_to_url(url="https://keyboardchecker.com/")
+    print("go_to_url: opened the keyboard check page", flush=True)
+
+    await agent.press_key(
+        events=[
+            {"type": "keyDown", "code": "KeyA", "key": "a"},
+            {"type": "keyUp", "code": "KeyA", "key": "a"},
+        ]
+    )
+    last_key = await agent.execute_javascript_on_page(
+        code="document.querySelector('.lastkey')?.textContent?.trim()"
+    )
+    if last_key != "a":
+        raise RuntimeError(f"press_key was not detected: {last_key!r}")
+    print(f"press_key: keyboard check page detected {last_key!r}", flush=True)
 
 
 if __name__ == "__main__":

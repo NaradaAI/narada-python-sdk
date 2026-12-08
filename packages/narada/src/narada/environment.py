@@ -1271,8 +1271,8 @@ class Environment(ABC):
         return response_model.model_validate_json(response.data)
 
 
-class WorkerEnvironment(Environment):
-    """Run agents on one enrolled on-premises worker through Control Room."""
+class ControlRoomEnvironment(Environment):
+    """Run agents and supported browser actions through one on-premises worker."""
 
     def __init__(
         self,
@@ -1283,7 +1283,7 @@ class WorkerEnvironment(Environment):
         auth_headers: dict[str, str] | None = None,
     ) -> None:
         if not base_url or not base_url.strip():
-            raise ValueError("base_url is required for WorkerEnvironment")
+            raise ValueError("base_url is required for ControlRoomEnvironment")
         parsed_url = urlsplit(base_url)
         if (
             parsed_url.scheme not in {"http", "https"}
@@ -1309,6 +1309,102 @@ class WorkerEnvironment(Environment):
     @property
     def _validates_sdk_config(self) -> bool:
         return False
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: None = None,
+        *,
+        timeout: int | None = None,
+    ) -> None: ...
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel],
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel: ...
+
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel] | None = None,
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel | None:
+        if request.name not in {
+            "get_url",
+            "go_to_url",
+            "get_full_html",
+            "get_simplified_html",
+            "get_screenshot",
+            "execute_javascript_on_page",
+            "press_key",
+            "agentic_selector",
+        }:
+            raise NaradaError(f"ControlRoomEnvironment does not support {request.name}")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        await self._ensure_initialized()
+        deadline = time.monotonic() + (timeout if timeout is not None else 60)
+        action = request.model_dump()
+        action["type"] = action.pop("name")
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"{self._base_url}/extension-actions",
+                    headers=self._auth_headers,
+                    json={"action": action},
+                    timeout=aiohttp.ClientTimeout(
+                        total=max(0, deadline - time.monotonic())
+                    ),
+                ) as resp:
+                    if resp.status >= 400:
+                        try:
+                            error_body = await resp.json()
+                        except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                            error_body = None
+                        if isinstance(error_body, dict) and isinstance(
+                            error_body.get("detail"), str
+                        ):
+                            raise aiohttp.ClientResponseError(
+                                resp.request_info,
+                                resp.history,
+                                status=resp.status,
+                                message=error_body["detail"],
+                                headers=resp.headers,
+                            )
+                    resp.raise_for_status()
+                    request_id = (await resp.json())["requestId"]
+
+                while (remaining := deadline - time.monotonic()) > 0:
+                    async with session.get(
+                        f"{self._base_url}/extension-actions/responses/{request_id}",
+                        headers=self._auth_headers,
+                        timeout=aiohttp.ClientTimeout(total=remaining),
+                    ) as resp:
+                        resp.raise_for_status()
+                        body = await resp.json()
+                    if body["status"] == "pending":
+                        await asyncio.sleep(
+                            min(0.25, max(0, deadline - time.monotonic()))
+                        )
+                        continue
+                    response = ExtensionActionResponse.model_validate(body)
+                    if response.status == "error":
+                        raise NaradaError(response.error)
+                    if response.status == "aborted":
+                        raise UserAbortedError
+                    if response_model is None:
+                        return None
+                    assert response.data is not None
+                    return response_model.model_validate_json(response.data)
+        except asyncio.TimeoutError:
+            raise NaradaTimeoutError from None
+        raise NaradaTimeoutError
 
 
 class BaseBrowserEnvironment(Environment):

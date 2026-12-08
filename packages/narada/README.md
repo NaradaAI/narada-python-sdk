@@ -159,7 +159,7 @@ This version introduces a non-backward-compatible, agent-centered API:
 
 - Create an execution target with an environment, such as `BrowserEnvironment`,
   `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, `LambdaEnvironment`, or
-  `WorkerEnvironment`.
+  `ControlRoomEnvironment`.
 - Create an `Agent(environment=env, kind=...)` and call `await agent.run(prompt=...)`.
 - Browser actions such as `go_to_url`, `agentic_selector`, and sheet operations are now methods on
   `Agent`.
@@ -168,26 +168,43 @@ This version introduces a non-backward-compatible, agent-centered API:
 
 ## Onprem worker
 
-`WorkerEnvironment` sends the default Operator agent through a customer Control
-Room to one enrolled worker. The Python process does not launch Chrome; the
-worker uses its current website tab.
+`ControlRoomEnvironment` sends Operator or Productivity agent runs through a
+customer Control Room to one enrolled worker. The Python process does not launch
+Chrome; the worker uses its current website tab.
 
 ```python
-from narada import Agent, WorkerEnvironment
+from narada import Agent, AgentKind, ControlRoomEnvironment
 
-worker = WorkerEnvironment(
+control_room = ControlRoomEnvironment(
     worker_id="<worker UUID>",
     api_key="<local Control Room SDK key>",
     base_url="http://<control-room-host>:8768",
 )
-result = await Agent(environment=worker).run("Summarize the page")
+result = await Agent(environment=control_room).run("Summarize the page")
 print(result.text)
+
+answer = await Agent(
+    environment=control_room, kind=AgentKind.PRODUCTIVITY
+).run("What is on the current page?")
+print(answer.text)
+
+agent = Agent(environment=control_room)
+print((await agent.get_url()).url)
+await agent.go_to_url(url="https://example.com")
 ```
 
-The first onprem version supports this default Operator run only. Control Room
-rejects other run options and direct SDK browser actions are unavailable. A
-Control Room administrator issues the local SDK key; see that installation's
-Python SDK access guide for setup.
+The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent as
+an independent prompt; it does not continue a Control Room chat thread. Control
+Room rejects other agent kinds and run options. Direct SDK browser actions support
+`get_url()`, `go_to_url()`, `get_full_html()`, `get_simplified_html()`,
+`get_screenshot()`, `execute_javascript_on_page()`, `press_key()`, and
+`agentic_selector()`. A Control Room administrator issues the
+local SDK key; see that installation's Python SDK access guide for setup.
+By default, onprem `go_to_url()` updates the current tab; `new_tab=True` opens a
+new active tab.
+Onprem Agentic Selector supports standard Operator fallback and GUI selector
+actions except file selection. Operator Mini, other fallback speeds, and
+selector verification are not supported yet.
 
 ## Features
 

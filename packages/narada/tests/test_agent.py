@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -13,12 +14,13 @@ from narada import (
     AgentSpeed,
     BedrockConnectionConfig,
     BedrockCredentials,
+    ControlRoomEnvironment,
     Environment,
     ExternalVectorStore,
     Guardrails,
     ManagedVectorStore,
+    NaradaError,
     ReasoningEffort,
-    WorkerEnvironment,
 )
 from narada.environment import BaseBrowserEnvironment
 from narada_core.actions.models import CloseTabRequest, CloseTabResponse
@@ -115,8 +117,17 @@ class _CountingEnvironment(Environment):
 
 
 @pytest.mark.asyncio
-async def test_worker_environment_reuses_dispatch_and_polling(
+@pytest.mark.parametrize(
+    ("agent_kind", "expected_prompt"),
+    [
+        (AgentKind.OPERATOR, "/Operator Summarize the page"),
+        (AgentKind.PRODUCTIVITY, "Summarize the page"),
+    ],
+)
+async def test_control_room_environment_reuses_dispatch_and_polling(
     monkeypatch: pytest.MonkeyPatch,
+    agent_kind: AgentKind,
+    expected_prompt: str,
 ) -> None:
     import narada.environment as environment_module
 
@@ -126,28 +137,30 @@ async def test_worker_environment_reuses_dispatch_and_polling(
     )
     supplied_headers = {"x-api-key": "local-key"}
     worker_id = "15d34be6-bd45-511a-b438-e97667164995"
-    worker = WorkerEnvironment(
+    control_room = ControlRoomEnvironment(
         worker_id=worker_id,
         auth_headers=supplied_headers,
         base_url="http://control-room/fast/v2/",
     )
 
-    response = await Agent(environment=worker).run("Summarize the page")
+    response = await Agent(environment=control_room, kind=agent_kind).run(
+        "Summarize the page"
+    )
 
     assert response.text == "ok-1"
     assert fake_session.dispatched_bodies == [
-        {"prompt": "/Operator Summarize the page", "timeZone": "America/Los_Angeles"}
+        {"prompt": expected_prompt, "timeZone": "America/Los_Angeles"}
     ]
     assert fake_session.dispatched_headers == [
         {"x-api-key": "local-key", "x-narada-worker-id": worker_id}
     ]
     assert fake_session.polled_headers == fake_session.dispatched_headers
     assert supplied_headers == {"x-api-key": "local-key"}
-    assert worker._base_url == "http://control-room/fast/v2"
+    assert control_room._base_url == "http://control-room/fast/v2"
 
 
 @pytest.mark.asyncio
-async def test_worker_environment_shows_control_room_rejection(
+async def test_control_room_environment_shows_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -170,7 +183,7 @@ async def test_worker_environment_shows_control_room_rejection(
     session.post = lambda url, **kwargs: rejection  # type: ignore[method-assign]
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
 
-    worker = WorkerEnvironment(
+    control_room = ControlRoomEnvironment(
         worker_id="15d34be6-bd45-511a-b438-e97667164995",
         api_key="local-key",
         base_url="http://control-room",
@@ -178,8 +191,138 @@ async def test_worker_environment_shows_control_room_rejection(
     with pytest.raises(
         aiohttp.ClientResponseError, match="Worker has no ready extension runtime"
     ) as error:
-        await Agent(environment=worker).run("Summarize the page")
+        await Agent(environment=control_room).run("Summarize the page")
     assert error.value.status == 409
+
+
+@pytest.mark.asyncio
+async def test_control_room_environment_runs_browser_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    class ActionSession:
+        def __init__(self) -> None:
+            self.actions: list[dict[str, Any]] = []
+            self.polls: dict[str, int] = {}
+
+        async def __aenter__(self) -> "ActionSession":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        def post(self, url: str, **kwargs: Any) -> _FakeResponse:
+            assert url == "http://control-room/extension-actions"
+            self.actions.append(kwargs)
+            return _FakeResponse({"requestId": f"action-{len(self.actions)}"})
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+            request_id = url.rsplit("/", 1)[-1]
+            self.polls[request_id] = self.polls.get(request_id, 0) + 1
+            if self.polls[request_id] == 1:
+                return _FakeResponse({"status": "pending"})
+            action_type = self.actions[int(request_id.split("-")[-1]) - 1]["json"][
+                "action"
+            ]["type"]
+            data_by_type = {
+                "get_url": {"url": "https://example.com/record"},
+                "go_to_url": None,
+                "get_full_html": {"html": "<html>full</html>"},
+                "get_simplified_html": {"html": "<main>simple</main>"},
+                "get_screenshot": {
+                    "base64_content": "aGVsbG8=",
+                    "name": "screenshot.png",
+                    "mime_type": "image/png",
+                    "timestamp": "2026-12-08T00:00:00Z",
+                },
+                "execute_javascript_on_page": {"result": 42},
+                "press_key": None,
+                "agentic_selector": {"value": "Record"},
+            }
+            data = json.dumps(data_by_type[action_type])
+            return _FakeResponse({"status": "success", "data": data})
+
+    session = ActionSession()
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
+    control_room = ControlRoomEnvironment(
+        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+        api_key="local-key",
+        base_url="http://control-room",
+    )
+    agent = Agent(environment=control_room)
+
+    assert (await agent.get_url()).url == "https://example.com/record"
+    await agent.go_to_url(url="https://example.com/next")
+    await agent.go_to_url(url="https://example.com/another", new_tab=True)
+    assert (await agent.get_full_html()).html == "<html>full</html>"
+    assert (await agent.get_simplified_html()).html == "<main>simple</main>"
+    assert (await agent.get_screenshot()).mime_type == "image/png"
+    assert await agent.execute_javascript_on_page(code="return 42") == 42
+    await agent.press_key(events=[{"type": "press", "code": "Enter"}])
+    assert (
+        await agent.agentic_selector(
+            action={"type": "get_text"},
+            selectors={"id": "record"},
+            fallback_operator_query="Read record",
+        )
+    ).value == "Record"
+
+    assert [call["json"]["action"] for call in session.actions] == [
+        {"type": "get_url"},
+        {"type": "go_to_url", "url": "https://example.com/next", "new_tab": False},
+        {"type": "go_to_url", "url": "https://example.com/another", "new_tab": True},
+        {"type": "get_full_html"},
+        {"type": "get_simplified_html"},
+        {"type": "get_screenshot"},
+        {"type": "execute_javascript_on_page", "code": "return 42"},
+        {
+            "type": "press_key",
+            "events": [
+                {"type": "press", "code": "Enter", "key": None, "modifiers": None}
+            ],
+        },
+        {
+            "type": "agentic_selector",
+            "action": {"type": "getText"},
+            "selectors": {"id": {"value": "record"}},
+            "fallback_operator_query": "Read record",
+            "fallback_agent_type": "operator",
+            "fallback_speed": "standard",
+        },
+    ]
+    assert all(
+        call["headers"]["x-narada-worker-id"] == control_room.worker_id
+        for call in session.actions
+    )
+    assert session.polls == {f"action-{index}": 2 for index in range(1, 10)}
+
+
+@pytest.mark.asyncio
+async def test_control_room_browser_action_reports_worker_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    class RejectedActionSession(_RemoteDispatchFakeClientSession):
+        def post(self, url: str, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse({"requestId": "action-1"})
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse(
+                {"status": "error", "error": "Current tab is unavailable"}
+            )
+
+    monkeypatch.setattr(
+        environment_module.aiohttp, "ClientSession", RejectedActionSession
+    )
+    control_room = ControlRoomEnvironment(
+        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+        api_key="local-key",
+        base_url="http://control-room",
+    )
+    with pytest.raises(NaradaError, match="Current tab is unavailable"):
+        await Agent(environment=control_room).get_url()
 
 
 @pytest.mark.asyncio
