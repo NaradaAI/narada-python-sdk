@@ -1337,6 +1337,7 @@ class ControlRoomEnvironment(Environment):
     ) -> _ResponseModel | None:
         if request.name not in {
             "get_url",
+            "close_tab",
             "go_to_url",
             "get_full_html",
             "get_simplified_html",

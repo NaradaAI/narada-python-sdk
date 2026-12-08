@@ -227,6 +227,7 @@ async def test_control_room_environment_runs_browser_actions(
             ]["type"]
             data_by_type = {
                 "get_url": {"url": "https://example.com/record"},
+                "close_tab": {"closes_window": False},
                 "go_to_url": None,
                 "get_full_html": {"html": "<html>full</html>"},
                 "get_simplified_html": {"html": "<main>simple</main>"},
@@ -255,6 +256,7 @@ async def test_control_room_environment_runs_browser_actions(
     assert (await agent.get_url()).url == "https://example.com/record"
     await agent.go_to_url(url="https://example.com/next")
     await agent.go_to_url(url="https://example.com/another", new_tab=True)
+    await agent.close_tab()
     assert (await agent.get_full_html()).html == "<html>full</html>"
     assert (await agent.get_simplified_html()).html == "<main>simple</main>"
     assert (await agent.get_screenshot()).mime_type == "image/png"
@@ -272,6 +274,7 @@ async def test_control_room_environment_runs_browser_actions(
         {"type": "get_url"},
         {"type": "go_to_url", "url": "https://example.com/next", "new_tab": False},
         {"type": "go_to_url", "url": "https://example.com/another", "new_tab": True},
+        {"type": "close_tab"},
         {"type": "get_full_html"},
         {"type": "get_simplified_html"},
         {"type": "get_screenshot"},
@@ -295,7 +298,7 @@ async def test_control_room_environment_runs_browser_actions(
         call["headers"]["x-narada-worker-id"] == control_room.worker_id
         for call in session.actions
     )
-    assert session.polls == {f"action-{index}": 2 for index in range(1, 10)}
+    assert session.polls == {f"action-{index}": 2 for index in range(1, 11)}
 
 
 @pytest.mark.asyncio

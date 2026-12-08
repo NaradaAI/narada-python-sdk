@@ -196,12 +196,13 @@ await agent.go_to_url(url="https://example.com")
 The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent as
 an independent prompt; it does not continue a Control Room chat thread. Control
 Room rejects other agent kinds and run options. Direct SDK browser actions support
-`get_url()`, `go_to_url()`, `get_full_html()`, `get_simplified_html()`,
+`get_url()`, `go_to_url()`, `close_tab()`, `get_full_html()`, `get_simplified_html()`,
 `get_screenshot()`, `execute_javascript_on_page()`, `press_key()`, and
 `agentic_selector()`. A Control Room administrator issues the
 local SDK key; see that installation's Python SDK access guide for setup.
 By default, onprem `go_to_url()` updates the current tab; `new_tab=True` opens a
-new active tab.
+new active tab. `close_tab()` closes the current tab when another tab remains in
+its window; closing the last tab returns an error so the worker stays connected.
 Onprem Agentic Selector supports standard Operator fallback and GUI selector
 actions except file selection. Operator Mini, other fallback speeds, and
 selector verification are not supported yet.

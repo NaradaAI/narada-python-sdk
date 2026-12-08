@@ -15,8 +15,8 @@ async def main() -> None:
     current_url = (await agent.get_url()).url
     print(f"get_url: {current_url}", flush=True)
 
-    await agent.go_to_url(url="https://example.com/")
-    print("go_to_url: opened Example Domain", flush=True)
+    await agent.go_to_url(url="https://example.com/", new_tab=True)
+    print("go_to_url: opened Example Domain in a new tab", flush=True)
 
     full_html = await agent.get_full_html()
     print(f"get_full_html: {len(full_html.html)} characters", flush=True)
@@ -43,6 +43,14 @@ async def main() -> None:
 
     result = await agent.run("Summarize the current page")
     print(f"Agent.run: {result.text}", flush=True)
+
+    await agent.close_tab()
+    restored_url = (await agent.get_url()).url
+    if restored_url != current_url:
+        raise RuntimeError(
+            f"close_tab did not restore the original tab: {restored_url}"
+        )
+    print(f"close_tab: returned to {restored_url}", flush=True)
 
     await agent.go_to_url(url="https://keyboardchecker.com/")
     print("go_to_url: opened the keyboard check page", flush=True)

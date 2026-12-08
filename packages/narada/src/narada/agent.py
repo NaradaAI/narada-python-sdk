@@ -590,11 +590,11 @@ class Agent(Generic[_StructuredOutput]):
 
     async def close_tab(self, *, timeout: int | None = None) -> None:
         """Closes the active browser tab."""
-        environment = self._browser_environment()
+        environment = self._direct_browser_environment()
         response = await environment._run_extension_action(
             CloseTabRequest(), CloseTabResponse, timeout=timeout
         )
-        if response.closes_window:
+        if response.closes_window and isinstance(environment, BaseBrowserEnvironment):
             environment._mark_browser_window_closed()
 
     async def wait_for_element(
