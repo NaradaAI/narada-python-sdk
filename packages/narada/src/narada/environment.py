@@ -37,7 +37,7 @@ from typing import (
     override,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import aiohttp
 from narada_core.actions.models import (
@@ -1271,19 +1271,19 @@ class Environment(ABC):
         return response_model.model_validate_json(response.data)
 
 
-class ControlRoomEnvironment(Environment):
+class BrowserWorkerEnvironment(Environment):
     """Run agents and supported browser actions through one on-premises worker."""
 
     def __init__(
         self,
         *,
-        worker_id: str,
+        worker_name: str,
         base_url: str,
         api_key: str | None = None,
         auth_headers: dict[str, str] | None = None,
     ) -> None:
         if not base_url or not base_url.strip():
-            raise ValueError("base_url is required for ControlRoomEnvironment")
+            raise ValueError("base_url is required for BrowserWorkerEnvironment")
         parsed_url = urlsplit(base_url)
         if (
             parsed_url.scheme not in {"http", "https"}
@@ -1294,17 +1294,18 @@ class ControlRoomEnvironment(Environment):
             or parsed_url.fragment
         ):
             raise ValueError("base_url must be an HTTP or HTTPS Control Room URL")
-        identifier = UUID(worker_id)
-        if str(identifier) != worker_id:
-            raise ValueError("worker_id must be a canonical UUID")
+        if not worker_name or not worker_name.strip():
+            raise ValueError("worker_name is required")
+        if worker_name != worker_name.strip():
+            raise ValueError("worker_name cannot have surrounding whitespace")
         super().__init__(
             api_key=api_key,
             auth_headers=auth_headers.copy() if auth_headers is not None else None,
             base_url=base_url,
         )
         self._base_url = self._base_url.rstrip("/")
-        self.worker_id = worker_id
-        self._auth_headers["x-narada-worker-id"] = worker_id
+        self.worker_name = worker_name
+        self._auth_headers["x-narada-worker-name"] = worker_name
 
     @property
     def _validates_sdk_config(self) -> bool:
@@ -1347,7 +1348,9 @@ class ControlRoomEnvironment(Environment):
             "agentic_selector",
             "wait_for_element",
         }:
-            raise NaradaError(f"ControlRoomEnvironment does not support {request.name}")
+            raise NaradaError(
+                f"BrowserWorkerEnvironment does not support {request.name}"
+            )
         if timeout is not None and timeout <= 0:
             raise ValueError("timeout must be positive")
         await self._ensure_initialized()

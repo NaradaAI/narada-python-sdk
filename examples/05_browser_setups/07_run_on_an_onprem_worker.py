@@ -1,12 +1,12 @@
 import asyncio
 import os
 
-from narada import Agent, AgentKind, ControlRoomEnvironment
+from narada import Agent, AgentKind, BrowserWorkerEnvironment
 
 
 async def main() -> None:
-    control_room = ControlRoomEnvironment(
-        worker_id=os.environ["NARADA_WORKER_ID"],
+    control_room = BrowserWorkerEnvironment(
+        worker_name=os.environ["NARADA_WORKER_NAME"],
         api_key=os.environ["NARADA_API_KEY"],
         base_url="http://127.0.0.1:8768",
     )

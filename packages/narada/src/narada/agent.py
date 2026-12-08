@@ -79,7 +79,7 @@ from pydantic import BaseModel
 
 from narada.environment import (
     BaseBrowserEnvironment,
-    ControlRoomEnvironment,
+    BrowserWorkerEnvironment,
     Environment,
     InputRequiredCallback,
 )
@@ -390,9 +390,9 @@ class Agent(Generic[_StructuredOutput]):
 
     def _direct_browser_environment(
         self,
-    ) -> BaseBrowserEnvironment | ControlRoomEnvironment:
+    ) -> BaseBrowserEnvironment | BrowserWorkerEnvironment:
         if isinstance(
-            self.environment, (BaseBrowserEnvironment, ControlRoomEnvironment)
+            self.environment, (BaseBrowserEnvironment, BrowserWorkerEnvironment)
         ):
             return self.environment
         raise ValueError(
@@ -434,8 +434,10 @@ class Agent(Generic[_StructuredOutput]):
         browser_environment = self._direct_browser_environment()
         normalized_action = action
         if action["type"] == "select_file":
-            if isinstance(browser_environment, ControlRoomEnvironment):
-                raise ValueError("ControlRoomEnvironment does not support select_file")
+            if isinstance(browser_environment, BrowserWorkerEnvironment):
+                raise ValueError(
+                    "BrowserWorkerEnvironment does not support select_file"
+                )
             normalized_action = {
                 "type": "select_file",
                 "file": await browser_environment._normalize_input_variables_value_impl(

@@ -159,7 +159,7 @@ This version introduces a non-backward-compatible, agent-centered API:
 
 - Create an execution target with an environment, such as `BrowserEnvironment`,
   `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, `LambdaEnvironment`, or
-  `ControlRoomEnvironment`.
+  `BrowserWorkerEnvironment`.
 - Create an `Agent(environment=env, kind=...)` and call `await agent.run(prompt=...)`.
 - Browser actions such as `go_to_url`, `agentic_selector`, and sheet operations are now methods on
   `Agent`.
@@ -168,15 +168,15 @@ This version introduces a non-backward-compatible, agent-centered API:
 
 ## Onprem worker
 
-`ControlRoomEnvironment` sends Operator or Productivity agent runs through a
+`BrowserWorkerEnvironment` sends Operator or Productivity agent runs through a
 customer Control Room to one enrolled worker. The Python process does not launch
 Chrome; the worker uses its current website tab.
 
 ```python
-from narada import Agent, AgentKind, ControlRoomEnvironment
+from narada import Agent, AgentKind, BrowserWorkerEnvironment
 
-control_room = ControlRoomEnvironment(
-    worker_id="<worker UUID>",
+control_room = BrowserWorkerEnvironment(
+    worker_name="<worker name>",
     api_key="<local Control Room SDK key>",
     base_url="http://<control-room-host>:8768",
 )

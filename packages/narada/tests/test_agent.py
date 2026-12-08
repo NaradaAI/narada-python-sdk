@@ -14,7 +14,7 @@ from narada import (
     AgentSpeed,
     BedrockConnectionConfig,
     BedrockCredentials,
-    ControlRoomEnvironment,
+    BrowserWorkerEnvironment,
     Environment,
     ExternalVectorStore,
     Guardrails,
@@ -124,7 +124,7 @@ class _CountingEnvironment(Environment):
         (AgentKind.PRODUCTIVITY, "Summarize the page"),
     ],
 )
-async def test_control_room_environment_reuses_dispatch_and_polling(
+async def test_browser_worker_environment_reuses_dispatch_and_polling(
     monkeypatch: pytest.MonkeyPatch,
     agent_kind: AgentKind,
     expected_prompt: str,
@@ -136,9 +136,9 @@ async def test_control_room_environment_reuses_dispatch_and_polling(
         environment_module.aiohttp, "ClientSession", lambda: fake_session
     )
     supplied_headers = {"x-api-key": "local-key"}
-    worker_id = "15d34be6-bd45-511a-b438-e97667164995"
-    control_room = ControlRoomEnvironment(
-        worker_id=worker_id,
+    worker_name = "Test worker"
+    control_room = BrowserWorkerEnvironment(
+        worker_name=worker_name,
         auth_headers=supplied_headers,
         base_url="http://control-room/fast/v2/",
     )
@@ -152,7 +152,7 @@ async def test_control_room_environment_reuses_dispatch_and_polling(
         {"prompt": expected_prompt, "timeZone": "America/Los_Angeles"}
     ]
     assert fake_session.dispatched_headers == [
-        {"x-api-key": "local-key", "x-narada-worker-id": worker_id}
+        {"x-api-key": "local-key", "x-narada-worker-name": worker_name}
     ]
     assert fake_session.polled_headers == fake_session.dispatched_headers
     assert supplied_headers == {"x-api-key": "local-key"}
@@ -160,7 +160,7 @@ async def test_control_room_environment_reuses_dispatch_and_polling(
 
 
 @pytest.mark.asyncio
-async def test_control_room_environment_shows_rejection(
+async def test_browser_worker_environment_shows_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -183,8 +183,8 @@ async def test_control_room_environment_shows_rejection(
     session.post = lambda url, **kwargs: rejection  # type: ignore[method-assign]
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
 
-    control_room = ControlRoomEnvironment(
-        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker",
         api_key="local-key",
         base_url="http://control-room",
     )
@@ -196,7 +196,7 @@ async def test_control_room_environment_shows_rejection(
 
 
 @pytest.mark.asyncio
-async def test_control_room_environment_runs_browser_actions(
+async def test_browser_worker_environment_runs_browser_actions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -247,8 +247,8 @@ async def test_control_room_environment_runs_browser_actions(
 
     session = ActionSession()
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
-    control_room = ControlRoomEnvironment(
-        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker",
         api_key="local-key",
         base_url="http://control-room",
     )
@@ -305,7 +305,7 @@ async def test_control_room_environment_runs_browser_actions(
         },
     ]
     assert all(
-        call["headers"]["x-narada-worker-id"] == control_room.worker_id
+        call["headers"]["x-narada-worker-name"] == control_room.worker_name
         for call in session.actions
     )
     assert session.polls == {f"action-{index}": 2 for index in range(1, 12)}
@@ -329,8 +329,8 @@ async def test_control_room_browser_action_reports_worker_error(
     monkeypatch.setattr(
         environment_module.aiohttp, "ClientSession", RejectedActionSession
     )
-    control_room = ControlRoomEnvironment(
-        worker_id="15d34be6-bd45-511a-b438-e97667164995",
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker",
         api_key="local-key",
         base_url="http://control-room",
     )
