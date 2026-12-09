@@ -46,6 +46,9 @@ class _FakeResponse:
     async def json(self) -> dict[str, Any]:
         return self._payload
 
+    async def text(self) -> str:
+        return json.dumps(self._payload)
+
 
 class _RemoteDispatchFakeClientSession:
     def __init__(self) -> None:
@@ -167,6 +170,7 @@ async def test_browser_worker_environment_shows_rejection(
 
     class RejectedResponse(_FakeResponse):
         status = 409
+        reason = "Conflict"
         request_info = SimpleNamespace(real_url="http://control-room/remote-dispatch")
         history: tuple[()] = ()
         headers: dict[str, str] = {}
