@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -160,6 +161,61 @@ async def test_browser_worker_environment_reuses_dispatch_and_polling(
     assert fake_session.polled_headers == fake_session.dispatched_headers
     assert supplied_headers == {"x-api-key": "local-key"}
     assert control_room._base_url == "http://control-room/fast/v2"
+
+
+@pytest.mark.asyncio
+async def test_browser_worker_environment_sends_primitive_input_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    fake_session = _RemoteDispatchFakeClientSession()
+    monkeypatch.setattr(
+        environment_module.aiohttp, "ClientSession", lambda: fake_session
+    )
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker",
+        api_key="local-key",
+        base_url="http://control-room",
+    )
+    inputs = {"customer": "Acme", "max_pages": 2, "include_links": True}
+
+    await Agent(environment=control_room, kind="/Saved_agent").run(
+        "", input_variables=inputs
+    )
+
+    assert fake_session.dispatched_bodies == [
+        {
+            "prompt": "/Saved_agent ",
+            "timeZone": "America/Los_Angeles",
+            "inputVariables": inputs,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [[1], {"source": "file"}, BytesIO(b"hello")])
+async def test_browser_worker_environment_rejects_nonprimitive_input_variables(
+    monkeypatch: pytest.MonkeyPatch,
+    value: Any,
+) -> None:
+    import narada.environment as environment_module
+
+    fake_session = _RemoteDispatchFakeClientSession()
+    monkeypatch.setattr(
+        environment_module.aiohttp, "ClientSession", lambda: fake_session
+    )
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker",
+        api_key="local-key",
+        base_url="http://control-room",
+    )
+
+    with pytest.raises(NaradaError, match="only string, number, and boolean"):
+        await Agent(environment=control_room, kind="/Saved_agent").run(
+            "", input_variables={"unsupported": value}
+        )
+    assert fake_session.dispatched_bodies == []
 
 
 @pytest.mark.asyncio

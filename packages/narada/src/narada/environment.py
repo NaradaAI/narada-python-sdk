@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import mimetypes
 import os
 import random
@@ -1281,6 +1282,22 @@ class BrowserWorkerEnvironment(Environment):
     @property
     def _validates_sdk_config(self) -> bool:
         return False
+
+    @override
+    async def _normalize_input_variables(
+        self, *, input_variables: Mapping[str, Any]
+    ) -> _NormalizedInputVariables:
+        for name, value in input_variables.items():
+            if (
+                type(name) is not str
+                or type(value) not in (str, int, float, bool)
+                or (type(value) is float and not math.isfinite(value))
+            ):
+                raise NaradaError(
+                    "BrowserWorkerEnvironment supports only string, number, and "
+                    "boolean input variables"
+                )
+        return await super()._normalize_input_variables(input_variables=input_variables)
 
     @overload
     async def _run_extension_action(
