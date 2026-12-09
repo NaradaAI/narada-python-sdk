@@ -67,6 +67,7 @@ uv run python examples/01_getting_started/01_run_your_first_task.py
 | [`06_route_cloud_browser_traffic_through_a_proxy.py`](05_browser_setups/06_route_cloud_browser_traffic_through_a_proxy.py) | Route an SDK-owned AgentCore Browser session through an HTTP proxy. |
 | [`07_run_on_an_onprem_worker.py`](05_browser_setups/07_run_on_an_onprem_worker.py) | Run the default Operator on a connected onprem worker through Control Room. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY` before running; use the Control Room's private URL when it is on another machine. |
 | [`08_get_structured_output_from_an_onprem_worker.py`](05_browser_setups/08_get_structured_output_from_an_onprem_worker.py) | Open Example Domain in a worker tab and return a typed page summary with `output_schema`. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY`; optionally set `CONTROL_ROOM_URL` when Control Room is not at `http://127.0.0.1:8768`. |
+| [`09_continue_an_onprem_conversation.py`](05_browser_setups/09_continue_an_onprem_conversation.py) | Use `previous_request_id` to carry a Productivity answer into a second run on the same onprem worker. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY`; optionally set `CONTROL_ROOM_URL`. |
 
 ## 06 — Page actions
 
