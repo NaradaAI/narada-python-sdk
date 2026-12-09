@@ -226,10 +226,10 @@ async def test_browser_worker_environment_runs_browser_actions(
             self.polls[request_id] = self.polls.get(request_id, 0) + 1
             if self.polls[request_id] == 1:
                 return _FakeResponse({"status": "pending"})
-            action_type = self.actions[int(request_id.split("-")[-1]) - 1]["json"][
+            action_name = self.actions[int(request_id.split("-")[-1]) - 1]["json"][
                 "action"
-            ]["type"]
-            data_by_type = {
+            ]["name"]
+            data_by_name = {
                 "get_url": {"url": "https://example.com/record"},
                 "close_tab": {"closes_window": False},
                 "go_to_url": None,
@@ -246,7 +246,7 @@ async def test_browser_worker_environment_runs_browser_actions(
                 "agentic_selector": {"value": "Record"},
                 "wait_for_element": {"found": True},
             }
-            data = json.dumps(data_by_type[action_type])
+            data = json.dumps(data_by_name[action_name])
             return _FakeResponse({"status": "success", "data": data})
 
     session = ActionSession()
@@ -279,22 +279,22 @@ async def test_browser_worker_environment_runs_browser_actions(
     )
 
     assert [call["json"]["action"] for call in session.actions] == [
-        {"type": "get_url"},
-        {"type": "go_to_url", "url": "https://example.com/next", "new_tab": False},
-        {"type": "go_to_url", "url": "https://example.com/another", "new_tab": True},
-        {"type": "close_tab"},
-        {"type": "get_full_html"},
-        {"type": "get_simplified_html"},
-        {"type": "get_screenshot"},
-        {"type": "execute_javascript_on_page", "code": "return 42"},
+        {"name": "get_url"},
+        {"name": "go_to_url", "url": "https://example.com/next", "new_tab": False},
+        {"name": "go_to_url", "url": "https://example.com/another", "new_tab": True},
+        {"name": "close_tab"},
+        {"name": "get_full_html"},
+        {"name": "get_simplified_html"},
+        {"name": "get_screenshot"},
+        {"name": "execute_javascript_on_page", "code": "return 42"},
         {
-            "type": "press_key",
+            "name": "press_key",
             "events": [
                 {"type": "press", "code": "Enter", "key": None, "modifiers": None}
             ],
         },
         {
-            "type": "agentic_selector",
+            "name": "agentic_selector",
             "action": {"type": "getText"},
             "selectors": {"id": {"value": "record"}},
             "fallback_operator_query": "Read record",
@@ -302,7 +302,7 @@ async def test_browser_worker_environment_runs_browser_actions(
             "fallback_speed": "standard",
         },
         {
-            "type": "wait_for_element",
+            "name": "wait_for_element",
             "selectors": {"id": {"value": "record"}},
             "state": "visible",
             "timeout": 1000,

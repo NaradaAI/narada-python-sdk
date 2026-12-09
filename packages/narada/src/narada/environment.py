@@ -1327,7 +1327,6 @@ class BrowserWorkerEnvironment(Environment):
         await self._ensure_initialized()
         deadline = time.monotonic() + (timeout if timeout is not None else 60)
         action = request.model_dump()
-        action["type"] = action.pop("name")
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(

@@ -62,19 +62,6 @@ async def main() -> None:
     await agent.go_to_url(url="https://keyboardchecker.com/")
     print("go_to_url: opened the keyboard check page", flush=True)
 
-    await agent.press_key(
-        events=[
-            {"type": "keyDown", "code": "KeyA", "key": "a"},
-            {"type": "keyUp", "code": "KeyA", "key": "a"},
-        ]
-    )
-    last_key = await agent.execute_javascript_on_page(
-        code="document.querySelector('.lastkey')?.textContent?.trim()"
-    )
-    if last_key != "a":
-        raise RuntimeError(f"press_key was not detected: {last_key!r}")
-    print(f"press_key: keyboard check page detected {last_key!r}", flush=True)
-
 
 if __name__ == "__main__":
     asyncio.run(main())
