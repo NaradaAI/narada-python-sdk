@@ -23,7 +23,9 @@ async def main() -> None:
     if result.status != "success":
         raise RuntimeError(f"Saved agent run failed: {result.text}")
 
-    print(result.text)
+    print(f"RESULT: {result.text}")
+
+    print("END")
 
 
 if __name__ == "__main__":
