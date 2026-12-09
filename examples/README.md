@@ -68,6 +68,7 @@ uv run python examples/01_getting_started/01_run_your_first_task.py
 | [`07_run_on_an_onprem_worker.py`](05_browser_setups/07_run_on_an_onprem_worker.py) | Run the default Operator on a connected onprem worker through Control Room. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY` before running; use the Control Room's private URL when it is on another machine. |
 | [`08_get_structured_output_from_an_onprem_worker.py`](05_browser_setups/08_get_structured_output_from_an_onprem_worker.py) | Open Example Domain in a worker tab and return a typed page summary with `output_schema`. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY`; optionally set `CONTROL_ROOM_URL` when Control Room is not at `http://127.0.0.1:8768`. |
 | [`09_continue_an_onprem_conversation.py`](05_browser_setups/09_continue_an_onprem_conversation.py) | Use `previous_request_id` to carry a Productivity answer into a second run on the same onprem worker. Set `NARADA_WORKER_NAME` and the local `NARADA_API_KEY`; optionally set `CONTROL_ROOM_URL`. |
+| [`10_run_a_saved_onprem_agent.py`](05_browser_setups/10_run_a_saved_onprem_agent.py) | Run a saved onprem GUI or Python agent by name. Set `NARADA_AGENT_NAME`, `NARADA_WORKER_NAME`, and the local `NARADA_API_KEY`; optionally set `CONTROL_ROOM_URL` and `NARADA_AGENT_PROMPT`. The prompt is used when the agent declares a string `chat_input` or `input_as_text` variable. |
 
 ## 06 — Page actions
 
