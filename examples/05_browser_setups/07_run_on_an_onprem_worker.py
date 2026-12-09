@@ -59,8 +59,27 @@ async def main() -> None:
         )
     print(f"close_tab: returned to {restored_url}", flush=True)
 
-    await agent.go_to_url(url="https://keyboardchecker.com/")
-    print("go_to_url: opened the keyboard check page", flush=True)
+    await agent.go_to_url(url="https://the-internet.herokuapp.com/key_presses")
+    print("go_to_url: opened the public keyboard check page", flush=True)
+
+    await agent.agentic_selector(
+        action={"type": "click"},
+        selectors={"id": "target"},
+        fallback_operator_query="Focus the keyboard check input",
+    )
+    await agent.press_key(
+        events=[
+            {"type": "keyDown", "code": "KeyA", "key": "a"},
+            {"type": "keyUp", "code": "KeyA", "key": "a"},
+        ]
+    )
+    await agent.press_key(events=[{"type": "press", "code": "b"}])
+    typed = await agent.execute_javascript_on_page(
+        code="document.getElementById('target').value"
+    )
+    if typed != "ab":
+        raise RuntimeError(f"press_key did not type into the input: {typed!r}")
+    print(f"press_key: typed {typed!r} into the keyboard check input", flush=True)
 
 
 if __name__ == "__main__":
