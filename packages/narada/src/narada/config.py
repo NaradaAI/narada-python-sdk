@@ -53,7 +53,7 @@ def _default_user_data_dir() -> str:
 
 @dataclass
 class ProxyConfig:
-    """Configuration for local or AgentCore-managed browser proxies.
+    """Configuration for local or backend-managed cloud browser proxies.
 
     Args:
         server: Proxy server URL. Local browsers support HTTP and SOCKS proxies, for

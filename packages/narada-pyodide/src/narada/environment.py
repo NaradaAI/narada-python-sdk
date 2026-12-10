@@ -1111,6 +1111,7 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
         *,
         session_name: str | None = None,
         session_timeout: int | None = None,
+        browser_type: Literal["standard", "stealth"] = "standard",
         api_key: str | None = None,
         user_id: str | None = None,
         env: Literal["prod", "dev", None] = None,
@@ -1120,6 +1121,9 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
             user_id=user_id,
             env=env,
         )
+        if browser_type not in ("standard", "stealth"):
+            raise ValueError("Unsupported cloud browser type")
+        self._browser_type = browser_type
         self._session_name = session_name
         self._session_timeout = session_timeout
         self._session_id: str | None = None
@@ -1141,6 +1145,7 @@ class CloudBrowserEnvironment(BaseBrowserEnvironment):
                 session_name=self._session_name,
                 session_timeout=self._session_timeout,
                 require_extension=True,
+                browser_type=self._browser_type,
             )
         self._browser_window_id = response_data["browser_window_id"]
         self._session_id = response_data["session_id"]
@@ -1245,6 +1250,7 @@ async def _create_and_initialize_cloud_browser_session(
     session_name: str | None,
     session_timeout: int | None,
     require_extension: bool,
+    browser_type: Literal["standard", "stealth"] = "standard",
 ) -> dict[str, Any]:
     endpoint_url = (
         f"{base_url}/cloud-browser/create-and-initialize-cloud-browser-session"
@@ -1254,6 +1260,8 @@ async def _create_and_initialize_cloud_browser_session(
         "session_timeout": session_timeout,
         "require_extension": require_extension,
     }
+    if browser_type != "standard":
+        request_body["browser_type"] = browser_type
     initiator_remote_dispatch_request_id = os.environ.get(
         "NARADA_INITIATOR_REMOTE_DISPATCH_REQUEST_ID", ""
     ).strip()
@@ -1272,7 +1280,7 @@ async def _create_and_initialize_cloud_browser_session(
             response = await pyfetch(
                 endpoint_url,
                 method="POST",
-                headers=auth_headers,
+                headers={**auth_headers, "Prefer": "respond-async"},
                 body=json.dumps(request_body),
             )
             if response.ok:
@@ -1290,7 +1298,58 @@ async def _create_and_initialize_cloud_browser_session(
             f"Endpoint URL: {endpoint_url}"
         )
 
-    return await response.json()
+    result = await response.json()
+    if result.get("status") == "starting":
+        reserved_session_id = result["session_id"]
+        try:
+            poll_delay = 1
+            async with asyncio.timeout(660):
+                while result.get("status") == "starting":
+                    await asyncio.sleep(poll_delay)
+                    try:
+                        async with asyncio.timeout(30):
+                            status_response = await pyfetch(
+                                _build_cloud_browser_url(
+                                    base_url,
+                                    "/cloud-browser/session-connection",
+                                    params={"session_id": reserved_session_id},
+                                ),
+                                headers=auth_headers,
+                            )
+                    except (OSError, TimeoutError):
+                        # A backend restart must keep polling the acknowledged reservation.
+                        poll_delay = min(poll_delay * 2, 5)
+                        continue
+                    if status_response.status >= 500 or status_response.status in (
+                        408,
+                        429,
+                    ):
+                        poll_delay = min(poll_delay * 2, 5)
+                        continue
+                    if not status_response.ok:
+                        raise RuntimeError(
+                            "Could not read cloud browser startup status"
+                        )
+                    next_status = await status_response.json()
+                    if next_status.get("session_id") != reserved_session_id:
+                        raise RuntimeError(
+                            "Cloud browser startup returned a different session"
+                        )
+                    result = next_status
+                    poll_delay = 1
+                if result.get("status") == "failed":
+                    raise RuntimeError("Cloud browser startup failed")
+        except BaseException:
+            await asyncio.shield(
+                _stop_cloud_browser_session(
+                    base_url=base_url,
+                    auth_headers=auth_headers,
+                    session_id=reserved_session_id,
+                    status="failed",
+                )
+            )
+            raise
+    return result
 
 
 def _build_cloud_browser_url(
@@ -1377,13 +1436,16 @@ async def _stop_cloud_browser_session(
     auth_headers: dict[str, str],
     session_id: str,
     timeout: int | None = None,
+    status: str | None = None,
 ) -> None:
     try:
         fetch_response = await pyfetch(
             f"{base_url}/cloud-browser/stop-cloud-browser-session",
             method="POST",
             headers={**auth_headers, "Content-Type": "application/json"},
-            body=json.dumps({"session_id": session_id}),
+            body=json.dumps(
+                {"session_id": session_id, **({"status": status} if status else {})}
+            ),
         )
         if not fetch_response.ok:
             logger.warning(
