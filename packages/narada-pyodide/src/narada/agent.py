@@ -13,9 +13,11 @@ from narada_core.actions.models import (
     AgenticMouseActionRequest,
     AgenticMouseActionResponse,
     AgenticSelectorAction,
-    AgenticSelectorRequest,
+    AgenticSelectorBatchRequest,
+    AgenticSelectorBatchResponse,
     AgenticSelectorResponse,
     AgenticSelectors,
+    AgenticSelectorTarget,
     AgentUsage,
     AppendGoogleSheetRowRequest,
     AppendGoogleSheetRowResponse,
@@ -381,6 +383,7 @@ class Agent(Generic[_StructuredOutput]):
             )
         return self.environment
 
+    @overload
     async def agentic_selector(
         self,
         *,
@@ -391,10 +394,37 @@ class Agent(Generic[_StructuredOutput]):
         fallback_speed: Literal["standard", "fast", "ultrafast"] = "standard",
         verification_description: str | None = None,
         verification_delay_ms: int = 500,
+        timeout: int | None = 300,
+    ) -> AgenticSelectorResponse: ...
+
+    @overload
+    async def agentic_selector(
+        self,
+        *,
+        actions: list[AgenticSelectorTarget],
+        fallback_operator_query: str,
+        fallback_agent: AgentKind = AgentKind.OPERATOR,
+        fallback_speed: Literal["standard", "fast", "ultrafast"] = "standard",
+        verification_description: str | None = None,
+        verification_delay_ms: int = 500,
+        timeout: int | None = 300,
+    ) -> AgenticSelectorBatchResponse: ...
+
+    async def agentic_selector(
+        self,
+        *,
+        action: AgenticSelectorAction | None = None,
+        selectors: AgenticSelectors | None = None,
+        actions: list[AgenticSelectorTarget] | None = None,
+        fallback_operator_query: str,
+        fallback_agent: AgentKind = AgentKind.OPERATOR,
+        fallback_speed: Literal["standard", "fast", "ultrafast"] = "standard",
+        verification_description: str | None = None,
+        verification_delay_ms: int = 500,
         # Larger default timeout because Operator can take a bit to run.
         timeout: int | None = 300,
-    ) -> AgenticSelectorResponse:
-        """Performs an action on an element specified by the given selectors, falling back to the
+    ) -> AgenticSelectorResponse | AgenticSelectorBatchResponse:
+        """Perform one or more selector actions, falling back to the
         configured Operator agent and speed if the selectors fail to match a unique element.
 
         Use {"text_content": "Save"} for the innermost text match, or combine it with
@@ -403,8 +433,9 @@ class Agent(Generic[_StructuredOutput]):
         Explicit empty or whitespace-only text_content raises ValueError before dispatch;
         omit text_content when no text constraint is intended.
 
-        Returns AgenticSelectorResponse with the value for read actions and the verification status
-        when verification_description is provided.
+        A single action returns AgenticSelectorResponse; actions returns
+        AgenticSelectorBatchResponse. Read actions include the value, and verification
+        results are included when verification_description is provided.
 
         For select_file actions, file must be an existing file-variable value. Local file uploads
         are unavailable in the browser runtime.
@@ -414,46 +445,75 @@ class Agent(Generic[_StructuredOutput]):
         if fallback_agent is AgentKind.OPERATOR_MINI and fallback_speed == "ultrafast":
             raise ValueError("ultrafast speed is not supported by Operator Mini")
 
-        browser_environment = self._browser_environment()
-        normalized_action = action
-        if action["type"] == "select_file":
-            normalized_action = {
-                "type": "select_file",
-                "file": await browser_environment._normalize_input_variables_value_impl(
-                    input_variable_value=action["file"]
-                ),
-            }
-
-        request = AgenticSelectorRequest(
-            action=normalized_action,
-            selectors=selectors,
-            fallback_operator_query=fallback_operator_query,
-            fallback_agent_type=(
-                "operatorMini"
-                if fallback_agent is AgentKind.OPERATOR_MINI
-                else "operator"
-            ),
-            fallback_speed=fallback_speed,
-            verification_description=verification_description,
-            verification_delay_ms=verification_delay_ms,
+        fallback_agent_type = (
+            "operatorMini" if fallback_agent is AgentKind.OPERATOR_MINI else "operator"
         )
-        response_model = (
-            AgenticSelectorResponse
-            if action["type"] in {"get_text", "get_property"}
-            or request.verification_description is not None
-            else None
+        if actions is None and action is not None and selectors is not None:
+            browser_environment = self._browser_environment()
+            normalized_action = action
+            if action["type"] == "select_file":
+                normalized_action = {
+                    "type": "select_file",
+                    "file": await browser_environment._normalize_input_variables_value_impl(
+                        input_variable_value=action["file"]
+                    ),
+                }
+            request = AgenticSelectorBatchRequest(
+                actions=[{"action": normalized_action, "selectors": selectors}],
+                fallback_operator_query=fallback_operator_query,
+                fallback_agent_type=fallback_agent_type,
+                fallback_speed=fallback_speed,
+                verification_description=verification_description,
+                verification_delay_ms=verification_delay_ms,
+            )
+            if (
+                action["type"] in {"get_text", "get_property"}
+                or request.verification_description is not None
+            ):
+                response_model = AgenticSelectorResponse
+            else:
+                response_model = None
+
+            result = await browser_environment._run_extension_action(
+                request,
+                response_model,
+                timeout=timeout,
+            )
+            if result is None:
+                return AgenticSelectorResponse(value=None)
+            return result
+
+        if actions and action is None and selectors is None:
+            browser_environment = self._browser_environment()
+            normalized_actions: list[AgenticSelectorTarget] = []
+            for target in actions:
+                normalized_target = target.copy()
+                target_action = target["action"]
+                if target_action["type"] == "select_file":
+                    normalized_target["action"] = {
+                        "type": "select_file",
+                        "file": await browser_environment._normalize_input_variables_value_impl(
+                            input_variable_value=target_action["file"]
+                        ),
+                    }
+                normalized_actions.append(normalized_target)
+            request = AgenticSelectorBatchRequest(
+                actions=normalized_actions,
+                fallback_operator_query=fallback_operator_query,
+                fallback_agent_type=fallback_agent_type,
+                fallback_speed=fallback_speed,
+                verification_description=verification_description,
+                verification_delay_ms=verification_delay_ms,
+            )
+            return await browser_environment._run_extension_action(
+                request,
+                AgenticSelectorBatchResponse,
+                timeout=timeout,
+            )
+
+        raise ValueError(
+            "Provide either action and selectors or a non-empty actions list"
         )
-
-        result = await browser_environment._run_extension_action(
-            request,
-            response_model,
-            timeout=timeout,
-        )
-
-        if result is None:
-            return AgenticSelectorResponse(value=None)
-
-        return result
 
     async def agentic_matching_selectors_finder(
         self,
