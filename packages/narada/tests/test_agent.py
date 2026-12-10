@@ -878,7 +878,9 @@ async def test_browser_worker_environment_rejects_critic_before_dispatch(monkeyp
     from narada_core.models import CriticConfig
 
     def _fail_session(*args, **kwargs):
-        raise AssertionError("HTTP session should not be opened when critic is rejected")
+        raise AssertionError(
+            "HTTP session should not be opened when critic is rejected"
+        )
 
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
     env = BrowserWorkerEnvironment(
