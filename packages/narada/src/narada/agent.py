@@ -235,6 +235,12 @@ class Agent(Generic[_StructuredOutput]):
                 "`speed` is only supported for built-in `AgentKind` values; "
                 "named Agent Studio agents own speed per workflow step"
             )
+        if critic is not None and isinstance(
+            self.environment, BrowserWorkerEnvironment
+        ):
+            raise ValueError(
+                "`critic` is not supported with `BrowserWorkerEnvironment`."
+            )
         remote_dispatch_response = await self._dispatch_request(
             prompt=prompt,
             clear_chat=clear_chat,

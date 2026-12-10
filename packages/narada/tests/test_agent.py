@@ -873,6 +873,27 @@ async def test_memory_rejects_critic_before_dispatch():
 
 
 @pytest.mark.asyncio
+async def test_browser_worker_environment_rejects_critic_before_dispatch(monkeypatch):
+    import narada.environment as environment_module
+    from narada_core.models import CriticConfig
+
+    def _fail_session(*args, **kwargs):
+        raise AssertionError("HTTP session should not be opened when critic is rejected")
+
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
+    env = BrowserWorkerEnvironment(
+        base_url="https://control-room.example",
+        api_key="sdk-key",
+        worker_name="worker-1",
+    )
+    with pytest.raises(ValueError, match="critic"):
+        await Agent(environment=env).run(
+            "task",
+            critic=CriticConfig(prompt="check task"),
+        )
+
+
+@pytest.mark.asyncio
 async def test_memory_finalizes_only_opted_in_successes(monkeypatch):
     import narada.environment as environment_module
 
