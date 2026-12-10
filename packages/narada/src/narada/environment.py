@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import mimetypes
 import os
 import random
@@ -36,7 +37,7 @@ from typing import (
     overload,
     override,
 )
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import aiohttp
@@ -1240,6 +1241,147 @@ class Environment(ABC):
 
         assert response.data is not None
         return response_model.model_validate_json(response.data)
+
+
+class BrowserWorkerEnvironment(Environment):
+    """Run agents and supported browser actions through one on-premises worker."""
+
+    def __init__(
+        self,
+        *,
+        worker_name: str,
+        base_url: str,
+        api_key: str | None = None,
+        auth_headers: dict[str, str] | None = None,
+    ) -> None:
+        if not base_url or not base_url.strip():
+            raise ValueError("base_url is required for BrowserWorkerEnvironment")
+        parsed_url = urlsplit(base_url)
+        if (
+            parsed_url.scheme not in {"http", "https"}
+            or not parsed_url.netloc
+            or parsed_url.username
+            or parsed_url.password
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ValueError("base_url must be an HTTP or HTTPS Control Room URL")
+        if not worker_name or not worker_name.strip():
+            raise ValueError("worker_name is required")
+        if worker_name != worker_name.strip():
+            raise ValueError("worker_name cannot have surrounding whitespace")
+        super().__init__(
+            api_key=api_key,
+            auth_headers=auth_headers.copy() if auth_headers is not None else None,
+            base_url=base_url,
+        )
+        self._base_url = self._base_url.rstrip("/")
+        self.worker_name = worker_name
+        self._auth_headers["x-narada-worker-name"] = quote(worker_name, safe="")
+
+    @property
+    def _validates_sdk_config(self) -> bool:
+        return False
+
+    @override
+    async def _normalize_input_variables(
+        self, *, input_variables: Mapping[str, Any]
+    ) -> _NormalizedInputVariables:
+        for name, value in input_variables.items():
+            if (
+                type(name) is not str
+                or type(value) not in (str, int, float, bool)
+                or (type(value) is float and not math.isfinite(value))
+            ):
+                raise NaradaError(
+                    "BrowserWorkerEnvironment supports only string, number, and "
+                    "boolean input variables"
+                )
+        return await super()._normalize_input_variables(input_variables=input_variables)
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: None = None,
+        *,
+        timeout: int | None = None,
+    ) -> None: ...
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel],
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel: ...
+
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel] | None = None,
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel | None:
+        if request.name not in {
+            "get_url",
+            "close_tab",
+            "go_to_url",
+            "get_full_html",
+            "get_simplified_html",
+            "get_screenshot",
+            "execute_javascript_on_page",
+            "press_key",
+            "agentic_selector",
+            "wait_for_element",
+        }:
+            raise NaradaError(
+                f"BrowserWorkerEnvironment does not support {request.name}"
+            )
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        await self._ensure_initialized()
+        deadline = time.monotonic() + (timeout if timeout is not None else 60)
+        action = request.model_dump()
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"{self._base_url}/extension-actions",
+                    headers=self._auth_headers,
+                    json={"action": action},
+                    timeout=aiohttp.ClientTimeout(
+                        total=max(0, deadline - time.monotonic())
+                    ),
+                ) as resp:
+                    await _raise_for_status(resp)
+                    request_id = (await resp.json())["requestId"]
+
+                while (remaining := deadline - time.monotonic()) > 0:
+                    async with session.get(
+                        f"{self._base_url}/extension-actions/responses/{request_id}",
+                        headers=self._auth_headers,
+                        timeout=aiohttp.ClientTimeout(total=remaining),
+                    ) as resp:
+                        await _raise_for_status(resp)
+                        body = await resp.json()
+                    if body["status"] == "pending":
+                        await asyncio.sleep(
+                            min(0.25, max(0, deadline - time.monotonic()))
+                        )
+                        continue
+                    response = ExtensionActionResponse.model_validate(body)
+                    if response.status == "error":
+                        raise NaradaError(response.error)
+                    if response.status == "aborted":
+                        raise UserAbortedError
+                    if response_model is None:
+                        return None
+                    assert response.data is not None
+                    return response_model.model_validate_json(response.data)
+        except asyncio.TimeoutError:
+            raise NaradaTimeoutError from None
+        raise NaradaTimeoutError
 
 
 class BaseBrowserEnvironment(Environment):

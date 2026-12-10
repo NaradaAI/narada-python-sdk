@@ -79,6 +79,7 @@ from pydantic import BaseModel
 
 from narada.environment import (
     BaseBrowserEnvironment,
+    BrowserWorkerEnvironment,
     Environment,
     InputRequiredCallback,
 )
@@ -234,6 +235,12 @@ class Agent(Generic[_StructuredOutput]):
                 "`speed` is only supported for built-in `AgentKind` values; "
                 "named Agent Studio agents own speed per workflow step"
             )
+        if critic is not None and isinstance(
+            self.environment, BrowserWorkerEnvironment
+        ):
+            raise ValueError(
+                "`critic` is not supported with `BrowserWorkerEnvironment`."
+            )
         remote_dispatch_response = await self._dispatch_request(
             prompt=prompt,
             clear_chat=clear_chat,
@@ -387,6 +394,17 @@ class Agent(Generic[_StructuredOutput]):
             )
         return self.environment
 
+    def _direct_browser_environment(
+        self,
+    ) -> BaseBrowserEnvironment | BrowserWorkerEnvironment:
+        if isinstance(
+            self.environment, (BaseBrowserEnvironment, BrowserWorkerEnvironment)
+        ):
+            return self.environment
+        raise ValueError(
+            f"{type(self.environment).__name__} does not support browser actions"
+        )
+
     async def agentic_selector(
         self,
         *,
@@ -419,9 +437,13 @@ class Agent(Generic[_StructuredOutput]):
         if fallback_agent is AgentKind.OPERATOR_MINI and fallback_speed == "ultrafast":
             raise ValueError("ultrafast speed is not supported by Operator Mini")
 
-        browser_environment = self._browser_environment()
+        browser_environment = self._direct_browser_environment()
         normalized_action = action
         if action["type"] == "select_file":
+            if isinstance(browser_environment, BrowserWorkerEnvironment):
+                raise ValueError(
+                    "BrowserWorkerEnvironment does not support select_file"
+                )
             normalized_action = {
                 "type": "select_file",
                 "file": await browser_environment._normalize_input_variables_value_impl(
@@ -489,7 +511,7 @@ class Agent(Generic[_StructuredOutput]):
             else PressKeyEventItem.model_validate(event)
             for event in events
         ]
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             PressKeyRequest(events=normalized_events),
             timeout=timeout,
         )
@@ -535,7 +557,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, url: str, new_tab: bool = False, timeout: int | None = None
     ) -> None:
         """Navigates the active page in this window to the given URL."""
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             GoToUrlRequest(url=url, new_tab=new_tab), timeout=timeout
         )
 
@@ -576,11 +598,11 @@ class Agent(Generic[_StructuredOutput]):
 
     async def close_tab(self, *, timeout: int | None = None) -> None:
         """Closes the active browser tab."""
-        environment = self._browser_environment()
+        environment = self._direct_browser_environment()
         response = await environment._run_extension_action(
             CloseTabRequest(), CloseTabResponse, timeout=timeout
         )
-        if response.closes_window:
+        if response.closes_window and isinstance(environment, BaseBrowserEnvironment):
             environment._mark_browser_window_closed()
 
     async def wait_for_element(
@@ -597,7 +619,7 @@ class Agent(Generic[_StructuredOutput]):
 
         Returns True if the element was found, False if no selector matched before timeout.
         """
-        result = await self._browser_environment()._run_extension_action(
+        result = await self._direct_browser_environment()._run_extension_action(
             WaitForElementRequest(selectors=selectors, state=state, timeout=timeout),
             WaitForElementResponse,
             timeout=timeout // 1000 + 30,
@@ -608,7 +630,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def get_url(self, *, timeout: int | None = None) -> GetUrlResponse:
         """Gets the URL of the current active page."""
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             GetUrlRequest(),
             GetUrlResponse,
             timeout=timeout,
@@ -618,7 +640,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, code: str, timeout: int | None = None
     ) -> JsonValue:
         """Executes JavaScript on the current active page and returns its JSON result."""
-        result = await self._browser_environment()._run_extension_action(
+        result = await self._direct_browser_environment()._run_extension_action(
             ExecuteJavaScriptOnPageRequest(code=code),
             ExecuteJavaScriptOnPageResponse,
             timeout=timeout,
@@ -776,7 +798,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def get_full_html(self, *, timeout: int | None = None) -> GetFullHtmlResponse:
         """Gets the full HTML content of the current page."""
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             GetFullHtmlRequest(),
             GetFullHtmlResponse,
             timeout=timeout,
@@ -786,7 +808,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, timeout: int | None = None
     ) -> GetSimplifiedHtmlResponse:
         """Gets the simplified HTML content of the current page."""
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             GetSimplifiedHtmlRequest(),
             GetSimplifiedHtmlResponse,
             timeout=timeout,
@@ -804,7 +826,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, timeout: int | None = None
     ) -> GetScreenshotResponse:
         """Takes a screenshot of the current browser window."""
-        return await self._browser_environment()._run_extension_action(
+        return await self._direct_browser_environment()._run_extension_action(
             GetScreenshotRequest(),
             GetScreenshotResponse,
             timeout=timeout,

@@ -40,6 +40,7 @@ from narada.config import BrowserConfig, ProxyConfig
 from narada.environment import (
     BaseBrowserEnvironment,
     BrowserEnvironment,
+    BrowserWorkerEnvironment,
     CloudBrowserEnvironment,
     Environment,
     LambdaEnvironment,
@@ -64,6 +65,7 @@ __all__ = [
     "BrowserConfig",
     "BrowserEnvironment",
     "CloudBrowserEnvironment",
+    "BrowserWorkerEnvironment",
     "VectorStore",
     "CriticConfig",
     "CriticResult",

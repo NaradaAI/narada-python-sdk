@@ -158,12 +158,62 @@ when you intend to match without a text constraint.
 This version introduces a non-backward-compatible, agent-centered API:
 
 - Create an execution target with an environment, such as `BrowserEnvironment`,
-  `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, or `LambdaEnvironment`.
+  `CloudBrowserEnvironment`, `RemoteBrowserEnvironment`, `LambdaEnvironment`, or
+  `BrowserWorkerEnvironment`.
 - Create an `Agent(environment=env, kind=...)` and call `await agent.run(prompt=...)`.
 - Browser actions such as `go_to_url`, `agentic_selector`, and sheet operations are now methods on
   `Agent`.
 - Environments keep lifecycle/bookkeeping APIs such as `start()`, `close()`,
   `browser_window_id`, and `cloud_browser_session_id`.
+
+## Onprem worker
+
+`BrowserWorkerEnvironment` sends Operator, Productivity, or saved GUI/Python agent runs through a
+customer Control Room to one enrolled worker. The Python process does not launch
+Chrome; the worker uses its current website tab.
+
+```python
+from narada import Agent, AgentKind, BrowserWorkerEnvironment
+
+control_room = BrowserWorkerEnvironment(
+    worker_name="<worker name>",
+    api_key="<local Control Room SDK key>",
+    base_url="http://<control-room-host>:8768",
+)
+result = await Agent(environment=control_room).run("Summarize the page")
+print(result.text)
+
+answer = await Agent(
+    environment=control_room, kind=AgentKind.PRODUCTIVITY
+).run("What is on the current page?")
+print(answer.text)
+
+agent = Agent(environment=control_room)
+print((await agent.get_url()).url)
+await agent.go_to_url(url="https://example.com")
+print(await agent.wait_for_element(
+    selectors={"tag_name": "body"}, state="visible", timeout=5000
+))
+```
+
+The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent;
+pass `previous_request_id` from a completed Productivity result to continue that
+SDK conversation on the same worker. Saved GUI and Python agents can be run by
+name with `Agent(kind="/AgentName", environment=control_room)`. They accept
+string, number, and boolean `input_variables` and return their output variables
+as structured data. Direct SDK browser actions support
+`get_url()`, `go_to_url()`, `close_tab()`, `get_full_html()`, `get_simplified_html()`,
+`get_screenshot()`, `execute_javascript_on_page()`, `press_key()`,
+`wait_for_element()`, and `agentic_selector()`. `wait_for_element()` supports
+visible and hidden states and returns `False` when its timeout expires. A
+signed-in Control Room user can create their own local SDK key in
+**Settings → Security**; see that installation's Python SDK access guide for setup.
+By default, onprem `go_to_url()` updates the current tab; `new_tab=True` opens a
+new active tab. `close_tab()` closes the current tab when another tab remains in
+its window; closing the last tab returns an error so the worker stays connected.
+Onprem Agentic Selector supports standard Operator fallback and GUI selector
+actions except file selection. Operator Mini, other fallback speeds, and
+selector verification are not supported yet.
 
 ## Features
 
