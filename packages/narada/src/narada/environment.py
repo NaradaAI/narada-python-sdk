@@ -37,7 +37,7 @@ from typing import (
     overload,
     override,
 )
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import aiohttp
@@ -1277,7 +1277,7 @@ class BrowserWorkerEnvironment(Environment):
         )
         self._base_url = self._base_url.rstrip("/")
         self.worker_name = worker_name
-        self._auth_headers["x-narada-worker-name"] = worker_name
+        self._auth_headers["x-narada-worker-name"] = quote(worker_name, safe="")
 
     @property
     def _validates_sdk_config(self) -> bool:
@@ -1354,22 +1354,7 @@ class BrowserWorkerEnvironment(Environment):
                         total=max(0, deadline - time.monotonic())
                     ),
                 ) as resp:
-                    if resp.status >= 400:
-                        try:
-                            error_body = await resp.json()
-                        except (aiohttp.ContentTypeError, json.JSONDecodeError):
-                            error_body = None
-                        if isinstance(error_body, dict) and isinstance(
-                            error_body.get("detail"), str
-                        ):
-                            raise aiohttp.ClientResponseError(
-                                resp.request_info,
-                                resp.history,
-                                status=resp.status,
-                                message=error_body["detail"],
-                                headers=resp.headers,
-                            )
-                    resp.raise_for_status()
+                    await _raise_for_status(resp)
                     request_id = (await resp.json())["requestId"]
 
                 while (remaining := deadline - time.monotonic()) > 0:
@@ -1378,7 +1363,7 @@ class BrowserWorkerEnvironment(Environment):
                         headers=self._auth_headers,
                         timeout=aiohttp.ClientTimeout(total=remaining),
                     ) as resp:
-                        resp.raise_for_status()
+                        await _raise_for_status(resp)
                         body = await resp.json()
                     if body["status"] == "pending":
                         await asyncio.sleep(

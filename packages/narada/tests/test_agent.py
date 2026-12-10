@@ -128,10 +128,16 @@ class _CountingEnvironment(Environment):
         (AgentKind.PRODUCTIVITY, "Summarize the page"),
     ],
 )
+@pytest.mark.parametrize(
+    ("worker_name", "expected_header"),
+    [("Test worker", "Test%20worker"), ("München %", "M%C3%BCnchen%20%25")],
+)
 async def test_browser_worker_environment_reuses_dispatch_and_polling(
     monkeypatch: pytest.MonkeyPatch,
     agent_kind: AgentKind,
     expected_prompt: str,
+    worker_name: str,
+    expected_header: str,
 ) -> None:
     import narada.environment as environment_module
 
@@ -140,7 +146,6 @@ async def test_browser_worker_environment_reuses_dispatch_and_polling(
         environment_module.aiohttp, "ClientSession", lambda: fake_session
     )
     supplied_headers = {"x-api-key": "local-key"}
-    worker_name = "Test worker"
     control_room = BrowserWorkerEnvironment(
         worker_name=worker_name,
         auth_headers=supplied_headers,
@@ -156,10 +161,11 @@ async def test_browser_worker_environment_reuses_dispatch_and_polling(
         {"prompt": expected_prompt, "timeZone": "America/Los_Angeles"}
     ]
     assert fake_session.dispatched_headers == [
-        {"x-api-key": "local-key", "x-narada-worker-name": worker_name}
+        {"x-api-key": "local-key", "x-narada-worker-name": expected_header}
     ]
     assert fake_session.polled_headers == fake_session.dispatched_headers
     assert supplied_headers == {"x-api-key": "local-key"}
+    assert control_room.worker_name == worker_name
     assert control_room._base_url == "http://control-room/fast/v2"
 
 
@@ -365,7 +371,7 @@ async def test_browser_worker_environment_runs_browser_actions(
         },
     ]
     assert all(
-        call["headers"]["x-narada-worker-name"] == control_room.worker_name
+        call["headers"]["x-narada-worker-name"] == "Test%20worker"
         for call in session.actions
     )
     assert session.polls == {f"action-{index}": 2 for index in range(1, 12)}
@@ -396,6 +402,46 @@ async def test_control_room_browser_action_reports_worker_error(
     )
     with pytest.raises(NaradaError, match="Current tab is unavailable"):
         await Agent(environment=control_room).get_url()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject_poll", [False, True])
+async def test_control_room_browser_action_preserves_http_error_detail(
+    monkeypatch: pytest.MonkeyPatch, reject_poll: bool
+) -> None:
+    import narada.environment as environment_module
+
+    class RejectedResponse(_FakeResponse):
+        status = 404 if reject_poll else 409
+        reason = "Not Found" if reject_poll else "Conflict"
+        request_info = SimpleNamespace(real_url="http://control-room/extension-actions")
+        history: tuple[()] = ()
+        headers: dict[str, str] = {}
+
+        def raise_for_status(self) -> None:
+            raise aiohttp.ClientResponseError(
+                self.request_info, self.history, status=self.status, message=self.reason
+            )
+
+    class ActionSession(_RemoteDispatchFakeClientSession):
+        def post(self, url: str, **kwargs: Any) -> _FakeResponse:
+            if reject_poll:
+                return _FakeResponse({"requestId": "action-1"})
+            return RejectedResponse({"detail": "Specific Control Room error"})
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+            return RejectedResponse({"detail": "Specific Control Room error"})
+
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", ActionSession)
+    control_room = BrowserWorkerEnvironment(
+        worker_name="Test worker", api_key="local-key", base_url="http://control-room"
+    )
+
+    with pytest.raises(
+        aiohttp.ClientResponseError, match="Specific Control Room error"
+    ) as error:
+        await Agent(environment=control_room).get_url()
+    assert error.value.status == (404 if reject_poll else 409)
 
 
 @pytest.mark.asyncio

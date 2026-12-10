@@ -168,7 +168,7 @@ This version introduces a non-backward-compatible, agent-centered API:
 
 ## Onprem worker
 
-`BrowserWorkerEnvironment` sends Operator or Productivity agent runs through a
+`BrowserWorkerEnvironment` sends Operator, Productivity, or saved GUI/Python agent runs through a
 customer Control Room to one enrolled worker. The Python process does not launch
 Chrome; the worker uses its current website tab.
 
@@ -196,15 +196,18 @@ print(await agent.wait_for_element(
 ))
 ```
 
-The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent as
-an independent prompt; it does not continue a Control Room chat thread. Control
-Room rejects other agent kinds and run options. Direct SDK browser actions support
+The default `Agent` kind runs Operator. `AgentKind.PRODUCTIVITY` runs MainAgent;
+pass `previous_request_id` from a completed Productivity result to continue that
+SDK conversation on the same worker. Saved GUI and Python agents can be run by
+name with `Agent(kind="/AgentName", environment=control_room)`. They accept
+string, number, and boolean `input_variables` and return their output variables
+as structured data. Direct SDK browser actions support
 `get_url()`, `go_to_url()`, `close_tab()`, `get_full_html()`, `get_simplified_html()`,
 `get_screenshot()`, `execute_javascript_on_page()`, `press_key()`,
 `wait_for_element()`, and `agentic_selector()`. `wait_for_element()` supports
 visible and hidden states and returns `False` when its timeout expires. A
-Control Room administrator issues the
-local SDK key; see that installation's Python SDK access guide for setup.
+signed-in Control Room user can create their own local SDK key in
+**Settings → Security**; see that installation's Python SDK access guide for setup.
 By default, onprem `go_to_url()` updates the current tab; `new_tab=True` opens a
 new active tab. `close_tab()` closes the current tab when another tab remains in
 its window; closing the last tab returns an error so the worker stays connected.
