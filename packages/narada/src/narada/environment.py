@@ -28,6 +28,7 @@ from typing import (
     Callable,
     Literal,
     Mapping,
+    NotRequired,
     TypedDict,
     TypeGuard,
     TypeVar,
@@ -40,6 +41,7 @@ from uuid import uuid4
 
 import aiohttp
 from narada_core.actions.models import (
+    AgentUsage,
     CloseWindowRequest,
     ExtensionActionRequest,
     ExtensionActionResponse,
@@ -61,6 +63,7 @@ from narada_core.models import (
     AgentKind,
     AgentSpeed,
     File,
+    Guardrails,
     McpServer,
     ReasoningEffort,
     RemoteDispatchChatHistoryItem,
@@ -68,8 +71,11 @@ from narada_core.models import (
     UserResourceCredentials,
     VectorStore,
     _connected_vector_store_to_wire,
-    _RemoteDispatchPollResponse,
+    _guardrails_to_wire,
     _SdkConfig,
+)
+from narada_core.models import (
+    _RemoteDispatchPollResponse as _CorePollResponse,
 )
 from packaging.version import Version
 from playwright._impl._errors import Error as PlaywrightError
@@ -82,18 +88,25 @@ from playwright.async_api import (
     async_playwright,
 )
 from playwright.async_api._context_manager import PlaywrightContextManager
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from rich.console import Console
 
+from narada._http import ApiErrorPayload, _raise_for_status
 from narada._logging import log_duration
 from narada._request_stop import _RequestStopResult, _stop_browser_request
 from narada.config import BrowserConfig, ProxyConfig
 from narada.google_drive import GoogleDriveClient
+from narada.responses import OperatorMemoryOutcome
 from narada.utils import assert_not_none
 from narada.vector_stores import VectorStoreCatalog
 from narada.version import __version__
 
 logger = logging.getLogger(__name__)
+
+
+class _RemoteDispatchPollResponse(_CorePollResponse):
+    operatorMemory: NotRequired[dict[str, Any]]
+
 
 _StructuredOutput = TypeVar("_StructuredOutput", bound=BaseModel)
 
@@ -452,28 +465,6 @@ def _with_query_params(url: str, params: Mapping[str, str | None]) -> str:
     )
 
 
-class ApiErrorPayload(BaseModel):
-    detail: Any | None = None
-
-    @classmethod
-    def from_error_text(cls, error_text: str | None) -> ApiErrorPayload:
-        if not error_text:
-            return cls()
-
-        try:
-            return cls.model_validate_json(error_text)
-        except ValidationError:
-            try:
-                body = json.loads(error_text)
-            except (ValueError, TypeError):
-                return cls()
-
-            if isinstance(body, dict):
-                return cls(detail=body.get("detail", body))
-
-            return cls()
-
-
 class _BrowserInitializationHelper:
     def __init__(self, *, console: Console) -> None:
         self._console = console
@@ -760,6 +751,8 @@ class Environment(ABC):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=self._auth_headers) as resp:
+                    if resp.status == HTTPStatus.FORBIDDEN:
+                        await _raise_for_status(resp)
                     if not resp.ok:
                         logger.warning(
                             "Failed to fetch SDK config: %s %s",
@@ -769,6 +762,11 @@ class Environment(ABC):
                         return None
 
                     return _SdkConfig.model_validate(await resp.json())
+        except aiohttp.ClientResponseError as e:
+            if e.status == HTTPStatus.FORBIDDEN:
+                raise
+            logger.warning("Failed to fetch SDK config: %s", e)
+            return None
         except Exception as e:
             logger.warning("Failed to fetch SDK config: %s", e)
             return None
@@ -803,7 +801,7 @@ class Environment(ABC):
                 headers=self._auth_headers,
                 json={"filename": filename},
             ) as resp:
-                resp.raise_for_status()
+                await _raise_for_status(resp)
                 resp_json = await resp.json()
 
             presigned_post = _PresignedPost.model_validate(resp_json)
@@ -882,6 +880,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: None = None,
@@ -901,6 +900,7 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response[None]: ...
 
@@ -912,6 +912,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[_StructuredOutput],
@@ -931,6 +932,7 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response[_StructuredOutput]: ...
 
@@ -941,6 +943,7 @@ class Environment(ABC):
         agent: AgentKind | str = AgentKind.OPERATOR,
         reasoning: ReasoningEffort | None = None,
         speed: AgentSpeed | None = None,
+        guardrails: Guardrails | None = None,
         clear_chat: bool | None = None,
         generate_gif: bool | None = None,
         output_schema: type[BaseModel] | None = None,
@@ -960,12 +963,16 @@ class Environment(ABC):
         callback_headers: Mapping[str, Any] | None = None,
         on_input_required: InputRequiredCallback | None = None,
         require_execution_trace: bool = False,
+        operator_memory_key: str | None = None,
         timeout: int = 1000,
     ) -> Response:
         """Low-level API for invoking an agent in the Narada extension side panel chat.
 
         The higher-level `Agent.run` method should be preferred for most use cases.
         """
+        serialized_guardrails = (
+            None if guardrails is None else _guardrails_to_wire(guardrails)
+        )
         await self._ensure_initialized()
 
         deadline = time.monotonic() + timeout
@@ -982,12 +989,17 @@ class Environment(ABC):
             body["browserWindowId"] = browser_window_id
         if require_execution_trace:
             body["requireExecutionTrace"] = True
+        if operator_memory_key is not None:
+            body["operatorMemoryKey"] = operator_memory_key
+            body["requireExecutionTrace"] = True
         execution_trace_context = _load_execution_trace_context_from_env()
         if execution_trace_context is not None:
             body["executionTraceContext"] = execution_trace_context
         cloud_browser_session_id = self.cloud_browser_session_id
         if cloud_browser_session_id is not None:
             body["cloudBrowserSessionId"] = cloud_browser_session_id
+        if serialized_guardrails is not None:
+            body["guardrails"] = serialized_guardrails
         if clear_chat is not None:
             body["clearChat"] = clear_chat
         if generate_gif is not None:
@@ -1057,7 +1069,7 @@ class Environment(ABC):
                                 error_payload = None
                             if is_quota_exceeded_error_payload(error_payload):
                                 raise NaradaQuotaExceededError()
-                        resp.raise_for_status()
+                        await _raise_for_status(resp)
                         request_id = (await resp.json())["requestId"]
 
                 await self._internal_on_request_submitted(request_id)
@@ -1071,7 +1083,7 @@ class Environment(ABC):
                             headers=self._auth_headers,
                             timeout=aiohttp.ClientTimeout(total=deadline - now),
                         ) as resp:
-                            resp.raise_for_status()
+                            await _raise_for_status(resp)
                             response: _RemoteDispatchPollResponse = await resp.json()
 
                         response["requestId"] = request_id
@@ -1102,12 +1114,70 @@ class Environment(ABC):
                             else:
                                 response_content["structuredOutput"] = None
 
+                        if operator_memory_key is not None:
+                            if response["status"] == "success":
+                                await self._finalize_operator_memory(
+                                    session, response, deadline=deadline
+                                )
+                            else:
+                                response["operatorMemory"] = {
+                                    "outcome": "skipped",
+                                    "usageIsFinal": True,
+                                }
                         return cast(Response, response)
                     else:
                         raise NaradaAgentTimeoutError_INTERNAL_DO_NOT_USE(timeout)
 
         except asyncio.TimeoutError:
             raise NaradaAgentTimeoutError_INTERNAL_DO_NOT_USE(timeout)
+
+    async def _finalize_operator_memory(
+        self,
+        session: aiohttp.ClientSession,
+        response: _RemoteDispatchPollResponse,
+        *,
+        deadline: float,
+    ) -> None:
+        request_id = response["requestId"]
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
+                async with session.post(
+                    f"{self._base_url}/remote-dispatch/responses/{request_id}"
+                    "/operator-memory/finalize",
+                    headers=self._auth_headers,
+                ) as result:
+                    await _raise_for_status(result)
+                    receipt = await result.json()
+                outcome = OperatorMemoryOutcome.model_validate(receipt)
+                if outcome.outcome not in ("reused", "published"):
+                    logger.warning(
+                        "Operator Memory outcome for request %s: %s",
+                        request_id,
+                        outcome.outcome,
+                    )
+                if receipt.get("usage") is not None:
+                    usage = AgentUsage.model_validate(receipt["usage"])
+                    response["usage"] = {
+                        "actions": usage.actions,
+                        "credits": usage.credits,
+                    }
+                else:
+                    outcome.usage_is_final = False
+                response["operatorMemory"] = outcome.model_dump(by_alias=True)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as error:
+            response["operatorMemory"] = {
+                "outcome": "unknown",
+                "usageIsFinal": False,
+            }
+            logger.warning(
+                "Operator Memory finalization for request %s is uncertain (%s)",
+                request_id,
+                type(error).__name__,
+            )
+        # Caller cancellation propagates through both the POST and this deadline.
 
     @overload
     async def _run_extension_action(
@@ -1165,7 +1235,7 @@ class Environment(ABC):
                 ) as resp:
                     if resp.status == HTTPStatus.GATEWAY_TIMEOUT:
                         raise NaradaTimeoutError
-                    resp.raise_for_status()
+                    await _raise_for_status(resp)
                     resp_json = await resp.json()
 
             response = ExtensionActionResponse.model_validate(resp_json)
@@ -2441,7 +2511,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
                 },
                 timeout=aiohttp.ClientTimeout(total=45),
             ) as response:
-                response.raise_for_status()
+                await _raise_for_status(response)
 
     async def _initialize(self) -> None:
         """Create a cloud browser session and initialize the browser extension.
@@ -2858,7 +2928,7 @@ async def _fetch_presigned_download_url(
         headers=auth_headers,
         timeout=timeout,
     ) as resp:
-        resp.raise_for_status()
+        await _raise_for_status(resp)
         data = await resp.json()
         return data["presigned_url"]
 
@@ -2878,7 +2948,7 @@ async def _get_cloud_browser_downloads(
             headers=auth_headers,
             timeout=timeout,
         ) as resp:
-            resp.raise_for_status()
+            await _raise_for_status(resp)
             data = await resp.json()
         files = data.get("downloaded_files") or []
         if not files:
