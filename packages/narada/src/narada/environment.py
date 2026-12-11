@@ -658,6 +658,10 @@ class Environment(ABC):
     def _supports_critic(self) -> bool:
         return True
 
+    @property
+    def _supports_extension_actions(self) -> bool:
+        return False
+
     def _mark_browser_window_closed(self) -> None:
         pass
 
@@ -1148,6 +1152,8 @@ class Environment(ABC):
         *,
         timeout: int | None = None,
     ) -> _ResponseModel | None:
+        if not self._supports_extension_actions:
+            raise ValueError(f"{type(self).__name__} does not support browser actions")
         await self._ensure_initialized()
         browser_window_id = self._dispatch_browser_window_id
         if browser_window_id is None:
@@ -1276,17 +1282,14 @@ class _CloudEnvironment(Environment):
         return File(key=object_key)
 
 
-def _resolve_control_room_config(
-    *, url: str | None = None, api_key: str | None = None
-) -> tuple[str, str]:
-    resolved_url = url if url is not None else os.environ.get("NARADA_CONTROL_ROOM_URL")
-    if not resolved_url or not resolved_url.strip():
+def _validate_control_room_url(url: str) -> str:
+    if not url or not url.strip():
         raise ValueError(
             "url is required (pass url=... or set NARADA_CONTROL_ROOM_URL)"
         )
-    if resolved_url != resolved_url.strip():
+    if url != url.strip():
         raise ValueError("url cannot have surrounding whitespace")
-    parsed_url = urlsplit(resolved_url)
+    parsed_url = urlsplit(url)
     if (
         parsed_url.scheme not in {"http", "https"}
         or not parsed_url.netloc
@@ -1296,22 +1299,15 @@ def _resolve_control_room_config(
         or parsed_url.fragment
     ):
         raise ValueError("url must be an HTTP or HTTPS Control Room URL")
+    return url.rstrip("/")
 
-    resolved_key = (
-        api_key
-        if api_key is not None
-        else os.environ.get("NARADA_CONTROL_ROOM_API_KEY")
-    )
-    if not resolved_key or not resolved_key.strip():
+
+def _validate_control_room_api_key(api_key: str) -> str:
+    if not api_key or not api_key.strip():
         raise ValueError(
             "api_key is required (pass api_key=... or set NARADA_CONTROL_ROOM_API_KEY)"
         )
-    if resolved_key != resolved_key.strip() or any(
-        character in resolved_key for character in ("\r", "\n")
-    ):
-        raise ValueError("api_key cannot contain surrounding whitespace or newlines")
-
-    return resolved_url.rstrip("/"), resolved_key
+    return api_key
 
 
 class ControlRoom:
@@ -1323,11 +1319,16 @@ class ControlRoom:
         url: str | None = None,
         api_key: str | None = None,
     ) -> None:
-        resolved_url, resolved_key = _resolve_control_room_config(
-            url=url, api_key=api_key
+        resolved_url = (
+            url if url is not None else os.environ.get("NARADA_CONTROL_ROOM_URL", "")
         )
-        self.url = resolved_url
-        self._api_key = resolved_key
+        resolved_key = (
+            api_key
+            if api_key is not None
+            else os.environ.get("NARADA_CONTROL_ROOM_API_KEY", "")
+        )
+        self.url = _validate_control_room_url(resolved_url)
+        self._api_key = _validate_control_room_api_key(resolved_key)
 
     def worker(self, name: str) -> ControlRoomWorkerEnvironment:
         """Return an environment targeting one enrolled Control Room worker."""
@@ -1345,12 +1346,11 @@ class ControlRoomWorkerEnvironment(Environment):
         self,
         *,
         worker_name: str,
-        url: str | None = None,
-        api_key: str | None = None,
+        url: str,
+        api_key: str,
     ) -> None:
-        resolved_url, resolved_key = _resolve_control_room_config(
-            url=url, api_key=api_key
-        )
+        resolved_url = _validate_control_room_url(url)
+        resolved_key = _validate_control_room_api_key(api_key)
         if not worker_name or not worker_name.strip():
             raise ValueError("worker_name is required")
         if worker_name != worker_name.strip():
@@ -1362,8 +1362,11 @@ class ControlRoomWorkerEnvironment(Environment):
             },
             base_url=resolved_url,
         )
-        self.url = resolved_url
         self.worker_name = worker_name
+
+    @property
+    def url(self) -> str:
+        return self._base_url
 
     @property
     @override
@@ -1374,6 +1377,11 @@ class ControlRoomWorkerEnvironment(Environment):
     @override
     def _supports_critic(self) -> bool:
         return False
+
+    @property
+    @override
+    def _supports_extension_actions(self) -> bool:
+        return True
 
     @overload
     async def _run_extension_action(
@@ -1406,45 +1414,44 @@ class ControlRoomWorkerEnvironment(Environment):
         await self._ensure_initialized()
         deadline = time.monotonic() + (timeout if timeout is not None else 60)
         action = request.model_dump()
-        with log_duration(logger, "extension_action", request.name):
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(
-                        f"{self._base_url}/extension-actions",
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"{self._base_url}/extension-actions",
+                    headers=self._auth_headers,
+                    json={"action": action},
+                    timeout=aiohttp.ClientTimeout(
+                        total=max(0, deadline - time.monotonic())
+                    ),
+                ) as resp:
+                    await _raise_for_status(resp)
+                    request_id = (await resp.json())["requestId"]
+
+                while (remaining := deadline - time.monotonic()) > 0:
+                    async with session.get(
+                        f"{self._base_url}/extension-actions/responses/{request_id}",
                         headers=self._auth_headers,
-                        json={"action": action},
-                        timeout=aiohttp.ClientTimeout(
-                            total=max(0, deadline - time.monotonic())
-                        ),
+                        timeout=aiohttp.ClientTimeout(total=remaining),
                     ) as resp:
                         await _raise_for_status(resp)
-                        request_id = (await resp.json())["requestId"]
-
-                    while (remaining := deadline - time.monotonic()) > 0:
-                        async with session.get(
-                            f"{self._base_url}/extension-actions/responses/{request_id}",
-                            headers=self._auth_headers,
-                            timeout=aiohttp.ClientTimeout(total=remaining),
-                        ) as resp:
-                            await _raise_for_status(resp)
-                            body = await resp.json()
-                        if body["status"] == "pending":
-                            await asyncio.sleep(
-                                min(0.25, max(0, deadline - time.monotonic()))
-                            )
-                            continue
-                        response = ExtensionActionResponse.model_validate(body)
-                        if response.status == "error":
-                            raise NaradaError(response.error)
-                        if response.status == "aborted":
-                            raise UserAbortedError
-                        if response_model is None:
-                            return None
-                        assert response.data is not None
-                        return response_model.model_validate_json(response.data)
-            except asyncio.TimeoutError:
-                raise NaradaTimeoutError from None
-            raise NaradaTimeoutError
+                        body = await resp.json()
+                    if body["status"] == "pending":
+                        await asyncio.sleep(
+                            min(0.25, max(0, deadline - time.monotonic()))
+                        )
+                        continue
+                    response = ExtensionActionResponse.model_validate(body)
+                    if response.status == "error":
+                        raise NaradaError(response.error)
+                    if response.status == "aborted":
+                        raise UserAbortedError
+                    if response_model is None:
+                        return None
+                    assert response.data is not None
+                    return response_model.model_validate_json(response.data)
+        except asyncio.TimeoutError:
+            raise NaradaTimeoutError from None
+        raise NaradaTimeoutError
 
 
 class BaseBrowserEnvironment(_CloudEnvironment):
@@ -1466,6 +1473,11 @@ class BaseBrowserEnvironment(_CloudEnvironment):
         self._browser_window_id = browser_window_id
         if browser_window_id is not None:
             self._initialized = True
+
+    @property
+    @override
+    def _supports_extension_actions(self) -> bool:
+        return True
 
     @property
     def browser_window_id(self) -> str:

@@ -13,17 +13,19 @@ from narada import (
     Agent,
     AgentKind,
     AgentSpeed,
+    BaseBrowserEnvironment,
     BedrockConnectionConfig,
     BedrockCredentials,
     ControlRoom,
     ControlRoomWorkerEnvironment,
+    Environment,
     ExternalVectorStore,
     Guardrails,
+    LambdaEnvironment,
     ManagedVectorStore,
     NaradaError,
     ReasoningEffort,
 )
-from narada.environment import BaseBrowserEnvironment, _CloudEnvironment
 from narada_core.actions.models import CloseTabRequest, CloseTabResponse
 from pydantic import ValidationError
 
@@ -107,9 +109,9 @@ class _RemoteDispatchFakeClientSession:
         )
 
 
-class _CountingEnvironment(_CloudEnvironment):
+class _CountingEnvironment(Environment):
     def __init__(self) -> None:
-        super().__init__(auth_headers={})
+        super().__init__(auth_headers={}, base_url="https://api.narada.ai/fast/v2")
         self.initialize_count = 0
 
     @property
@@ -341,7 +343,6 @@ async def test_control_room_worker_environment_runs_browser_actions(
                 "press_key": None,
                 "agentic_selector": {"value": "Record"},
                 "wait_for_element": {"found": True},
-                "resize_window": None,
             }
             data = json.dumps(data_by_name[action_name])
             return _FakeResponse({"status": "success", "data": data})
@@ -372,8 +373,6 @@ async def test_control_room_worker_environment_runs_browser_actions(
     assert await agent.wait_for_element(
         selectors={"id": "record"}, state="visible", timeout=1000
     )
-    # Actions are server-validated rather than blocked by a client-side allowlist.
-    await agent.resize_window(width=1280, height=720)
 
     assert [call["json"]["action"] for call in session.actions] == [
         {"name": "get_url"},
@@ -404,13 +403,48 @@ async def test_control_room_worker_environment_runs_browser_actions(
             "state": "visible",
             "timeout": 1000,
         },
-        {"name": "resize_window", "width": 1280, "height": 720},
     ]
     assert all(
         call["headers"]["x-narada-worker-name"] == "Test%20worker"
         for call in session.actions
     )
-    assert session.polls == {f"action-{index}": 2 for index in range(1, 13)}
+    assert session.polls == {f"action-{index}": 2 for index in range(1, 12)}
+
+
+@pytest.mark.asyncio
+async def test_lambda_environment_rejects_browser_actions_before_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    def _fail_session(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            "HTTP session should not open for unsupported browser actions"
+        )
+
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
+    agent = Agent(environment=LambdaEnvironment(api_key="test-key"))
+
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.get_url()
+
+    upload = BytesIO(b"<html></html>")
+    upload.name = "page.html"
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.serve_html(file=upload)
+
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.agentic_selector(
+            action={"type": "select_file", "file": upload},
+            selectors={"id": "upload"},
+            fallback_operator_query="Upload file",
+        )
 
 
 @pytest.mark.asyncio

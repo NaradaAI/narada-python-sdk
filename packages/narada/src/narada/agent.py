@@ -416,6 +416,10 @@ class Agent(Generic[_StructuredOutput]):
         if fallback_agent is AgentKind.OPERATOR_MINI and fallback_speed == "ultrafast":
             raise ValueError("ultrafast speed is not supported by Operator Mini")
 
+        if not self.environment._supports_extension_actions:
+            raise ValueError(
+                f"{type(self.environment).__name__} does not support browser actions"
+            )
         normalized_action = action
         if action["type"] == "select_file":
             normalized_action = {
@@ -551,6 +555,10 @@ class Agent(Generic[_StructuredOutput]):
         Pass an open file handle or a workflow file value. The file opens in a new
         active Chrome tab.
         """
+        if not self.environment._supports_extension_actions:
+            raise ValueError(
+                f"{type(self.environment).__name__} does not support browser actions"
+            )
         if isinstance(file, Mapping):
             if file["source"] == "inMemoryFile":
                 uploaded = BytesIO(base64.b64decode(file["base64"], validate=True))

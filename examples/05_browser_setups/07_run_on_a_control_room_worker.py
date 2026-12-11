@@ -24,17 +24,24 @@ async def main() -> None:
         selectors={"tag_name": "body"}, state="visible", timeout=5000
     )
 
+    answer = await agent.run("What is on the current page?")
+    print("Answer:", answer.text)
+
+    follow_up = await agent.run(
+        "Summarize what you just read in one sentence.",
+        previous_request_id=answer.request_id,
+    )
+    print("Follow-up:", follow_up.text)
+
     summary = await agent.run(
         "Return the page title and main heading.",
         output_schema=PageSummary,
     )
     print("Structured summary:", summary.structured_output)
 
-    follow_up = await agent.run(
-        "Summarize what you just read in one sentence.",
-        previous_request_id=summary.request_id,
-    )
-    print("Follow-up:", follow_up.text)
+    # Saved GUI/Python agents can also be invoked by name with primitive inputs:
+    # saved = Agent(environment=worker, kind="/MyAgent")
+    # result = await saved.run("", input_variables={"customer": "Acme"})
 
     await agent.close_tab()
 
