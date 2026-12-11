@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import narada.google_drive as google_drive_module
 import pytest
-from narada import Environment, GoogleDriveFile, InMemoryFileVariable, NaradaError
+from narada import GoogleDriveFile, InMemoryFileVariable, NaradaError
+from narada.environment import _CloudEnvironment
 from narada_core.tracing.model import (
     DownloadGoogleDriveFileTrace,
     ForLoopTrace,
@@ -59,7 +60,7 @@ async def test_drive_list_and_download_preserve_resource_key_without_browser_sta
     session = _mock_session(
         monkeypatch, [{"files": [LISTED_FILE]}, dict(DOWNLOADED_FILE)]
     )
-    env = Environment(
+    env = _CloudEnvironment(
         api_key="narada-test-key", base_url="https://api.example.test/fast/v2"
     )
 
@@ -97,7 +98,7 @@ async def test_drive_download_accepts_file_id_or_url(
     monkeypatch: pytest.MonkeyPatch, reference: str
 ) -> None:
     session = _mock_session(monkeypatch, [dict(DOWNLOADED_FILE)])
-    env = Environment(api_key="test-key")
+    env = _CloudEnvironment(api_key="test-key")
 
     assert await env.google_drive.download_file(file=reference) == DOWNLOADED_FILE
     assert session.post.call_args.kwargs["json"] == {"file": reference}
@@ -109,7 +110,7 @@ async def test_drive_http_error_surfaces_to_caller(
     monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
     _mock_session(monkeypatch, [{}], status=403)
-    env = Environment(api_key="test-key")
+    env = _CloudEnvironment(api_key="test-key")
 
     with pytest.raises(NaradaError, match="Google Drive request failed: 403"):
         if operation == "list":
@@ -123,7 +124,7 @@ async def test_drive_download_validates_file_variable_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _mock_session(monkeypatch, [{"source": "inMemoryFile", "filename": "Report.pdf"}])
-    env = Environment(api_key="test-key")
+    env = _CloudEnvironment(api_key="test-key")
 
     with pytest.raises(ValidationError):
         await env.google_drive.download_file(file="file-1")
