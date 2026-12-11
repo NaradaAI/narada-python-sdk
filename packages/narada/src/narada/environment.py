@@ -629,7 +629,7 @@ class _BrowserInitializationHelper:
         )
 
 
-class Environment(ABC):
+class _BaseEnvironment(ABC):
     _auth_headers: dict[str, str]
     _base_url: str
     _initialized: bool
@@ -1201,8 +1201,8 @@ class Environment(ABC):
         return response_model.model_validate_json(response.data)
 
 
-class _CloudEnvironment(Environment):
-    """Base class for environments backed by Narada Cloud APIs."""
+class Environment(_BaseEnvironment):
+    """Base class for Narada Cloud environments."""
 
     vector_stores: VectorStoreCatalog
     google_drive: GoogleDriveClient
@@ -1339,7 +1339,7 @@ class ControlRoom:
         )
 
 
-class ControlRoomWorkerEnvironment(Environment):
+class ControlRoomWorkerEnvironment(_BaseEnvironment):
     """Run agents and browser actions on one enrolled Control Room worker."""
 
     def __init__(
@@ -1454,7 +1454,7 @@ class ControlRoomWorkerEnvironment(Environment):
         raise NaradaTimeoutError
 
 
-class BaseBrowserEnvironment(_CloudEnvironment):
+class BaseBrowserEnvironment(Environment):
     _browser_window_id: str | None
 
     def __init__(
@@ -3026,7 +3026,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
         )
 
 
-class LambdaEnvironment(_CloudEnvironment):
+class LambdaEnvironment(Environment):
     """Cloud execution environment without browser actions.
 
     This uses the same backend endpoint as the old extensionless cloud-browser path:

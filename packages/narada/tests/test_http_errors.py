@@ -5,12 +5,7 @@ from typing import Any
 
 import aiohttp
 import pytest
-from narada import (
-    Agent,
-    AgentKind,
-    BaseBrowserEnvironment,
-    RemoteBrowserEnvironment,
-)
+from narada import Agent, AgentKind, Environment, RemoteBrowserEnvironment
 from narada._http import _raise_for_status
 from yarl import URL
 
@@ -137,7 +132,7 @@ async def test_raise_for_status_handles_structured_detail_and_empty_body() -> No
 async def test_fetch_sdk_config_fails_fast_on_403_but_tolerates_500(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    env = BaseBrowserEnvironment(api_key="test-key")
+    env = Environment(api_key="test-key")
 
     forbidden = _FakeHttpResponse(
         status=403,

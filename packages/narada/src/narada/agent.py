@@ -79,6 +79,7 @@ from narada_core.tracing.model import parse_action_trace
 from pydantic import BaseModel
 
 from narada.environment import (
+    ControlRoomWorkerEnvironment,
     Environment,
     InputRequiredCallback,
 )
@@ -91,7 +92,7 @@ class Agent(Generic[_StructuredOutput]):
     def __init__(
         self,
         *,
-        environment: Environment,
+        environment: Environment | ControlRoomWorkerEnvironment,
         kind: AgentKind | str = AgentKind.OPERATOR,
     ) -> None:
         self.environment = environment

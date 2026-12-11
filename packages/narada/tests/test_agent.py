@@ -111,7 +111,7 @@ class _RemoteDispatchFakeClientSession:
 
 class _CountingEnvironment(Environment):
     def __init__(self) -> None:
-        super().__init__(auth_headers={}, base_url="https://api.narada.ai/fast/v2")
+        super().__init__(auth_headers={})
         self.initialize_count = 0
 
     @property
@@ -150,6 +150,26 @@ def test_control_room_reads_dedicated_env_vars_without_cloud_fallback(
     assert not hasattr(worker_a, "google_drive")
     assert not hasattr(worker_a, "vector_stores")
     assert not hasattr(worker_a, "cloud_browser_session_id")
+
+
+def test_environment_preserves_published_cloud_constructor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NARADA_API_BASE_URL", raising=False)
+
+    class _CustomCloudEnvironment(Environment):
+        pass
+
+    by_key = _CustomCloudEnvironment(api_key="cloud-key")
+    by_headers = Environment(auth_headers={"x-api-key": "header-key"})
+
+    assert by_key._auth_headers == {"x-api-key": "cloud-key"}
+    assert by_key._base_url == "https://api.narada.ai/fast/v2"
+    assert by_key.cloud_browser_session_id is None
+    assert hasattr(by_key, "google_drive")
+    assert hasattr(by_key, "vector_stores")
+    assert by_headers._auth_headers == {"x-api-key": "header-key"}
+    assert by_headers._base_url == "https://api.narada.ai/fast/v2"
 
 
 @pytest.mark.asyncio
