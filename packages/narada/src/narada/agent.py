@@ -60,6 +60,7 @@ from narada_core.actions.models import (
     WriteExcelSheetRequest,
     WriteGoogleSheetRequest,
 )
+from narada_core.errors import NaradaError
 from narada_core.models import (
     AgentKind,
     AgentSpeed,
@@ -78,8 +79,7 @@ from narada_core.tracing.model import parse_action_trace
 from pydantic import BaseModel
 
 from narada.environment import (
-    BaseBrowserEnvironment,
-    BrowserWorkerEnvironment,
+    ControlRoomWorkerEnvironment,
     Environment,
     InputRequiredCallback,
 )
@@ -92,7 +92,7 @@ class Agent(Generic[_StructuredOutput]):
     def __init__(
         self,
         *,
-        environment: Environment,
+        environment: Environment | ControlRoomWorkerEnvironment,
         kind: AgentKind | str = AgentKind.OPERATOR,
     ) -> None:
         self.environment = environment
@@ -235,11 +235,9 @@ class Agent(Generic[_StructuredOutput]):
                 "`speed` is only supported for built-in `AgentKind` values; "
                 "named Agent Studio agents own speed per workflow step"
             )
-        if critic is not None and isinstance(
-            self.environment, BrowserWorkerEnvironment
-        ):
-            raise ValueError(
-                "`critic` is not supported with `BrowserWorkerEnvironment`."
+        if critic is not None and not self.environment._supports_critic:
+            raise NaradaError(
+                f"`critic` is not supported with `{type(self.environment).__name__}`."
             )
         remote_dispatch_response = await self._dispatch_request(
             prompt=prompt,
@@ -387,24 +385,6 @@ class Agent(Generic[_StructuredOutput]):
             timeout=timeout,
         )
 
-    def _browser_environment(self) -> BaseBrowserEnvironment:
-        if not isinstance(self.environment, BaseBrowserEnvironment):
-            raise ValueError(
-                f"{type(self.environment).__name__} does not support browser actions"
-            )
-        return self.environment
-
-    def _direct_browser_environment(
-        self,
-    ) -> BaseBrowserEnvironment | BrowserWorkerEnvironment:
-        if isinstance(
-            self.environment, (BaseBrowserEnvironment, BrowserWorkerEnvironment)
-        ):
-            return self.environment
-        raise ValueError(
-            f"{type(self.environment).__name__} does not support browser actions"
-        )
-
     async def agentic_selector(
         self,
         *,
@@ -437,16 +417,15 @@ class Agent(Generic[_StructuredOutput]):
         if fallback_agent is AgentKind.OPERATOR_MINI and fallback_speed == "ultrafast":
             raise ValueError("ultrafast speed is not supported by Operator Mini")
 
-        browser_environment = self._direct_browser_environment()
+        if not self.environment._supports_extension_actions:
+            raise ValueError(
+                f"{type(self.environment).__name__} does not support browser actions"
+            )
         normalized_action = action
         if action["type"] == "select_file":
-            if isinstance(browser_environment, BrowserWorkerEnvironment):
-                raise ValueError(
-                    "BrowserWorkerEnvironment does not support select_file"
-                )
             normalized_action = {
                 "type": "select_file",
-                "file": await browser_environment._normalize_input_variables_value_impl(
+                "file": await self.environment._normalize_input_variables_value_impl(
                     input_variable_value=action["file"]
                 ),
             }
@@ -470,7 +449,7 @@ class Agent(Generic[_StructuredOutput]):
             or request.verification_description is not None
             else None
         )
-        result = await browser_environment._run_extension_action(
+        result = await self.environment._run_extension_action(
             request,
             response_model=response_model,
             timeout=timeout,
@@ -488,7 +467,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = 300,
     ) -> list[AgenticSelectors]:
         """Finds all visible targets matching a prompt and returns selectors."""
-        result = await self._browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             AgenticMatchingSelectorsFinderRequest(prompt=prompt),
             AgenticMatchingSelectorsFinderResponse,
             timeout=timeout,
@@ -511,7 +490,7 @@ class Agent(Generic[_StructuredOutput]):
             else PressKeyEventItem.model_validate(event)
             for event in events
         ]
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             PressKeyRequest(events=normalized_events),
             timeout=timeout,
         )
@@ -540,13 +519,13 @@ class Agent(Generic[_StructuredOutput]):
             verification_delay_ms=verification_delay_ms,
         )
         if request.verification_description is None:
-            await self._browser_environment()._run_extension_action(
+            await self.environment._run_extension_action(
                 request,
                 timeout=timeout,
             )
             return None
 
-        result = await self._browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             request,
             AgenticMouseActionResponse,
             timeout=timeout,
@@ -557,7 +536,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, url: str, new_tab: bool = False, timeout: int | None = None
     ) -> None:
         """Navigates the active page in this window to the given URL."""
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             GoToUrlRequest(url=url, new_tab=new_tab), timeout=timeout
         )
 
@@ -565,7 +544,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, width: int, height: int, timeout: int | None = None
     ) -> None:
         """Resizes this browser window to the given outer dimensions in pixels."""
-        await self._browser_environment()._run_extension_action(
+        await self.environment._run_extension_action(
             ResizeWindowRequest(width=width, height=height), timeout=timeout
         )
 
@@ -577,33 +556,35 @@ class Agent(Generic[_StructuredOutput]):
         Pass an open file handle or a workflow file value. The file opens in a new
         active Chrome tab.
         """
-        environment = self._browser_environment()
+        if not self.environment._supports_extension_actions:
+            raise ValueError(
+                f"{type(self.environment).__name__} does not support browser actions"
+            )
         if isinstance(file, Mapping):
             if file["source"] == "inMemoryFile":
                 uploaded = BytesIO(base64.b64decode(file["base64"], validate=True))
                 uploaded.name = file["filename"]
-                file_value = await environment._upload_input_variable_file(
+                file_value = await self.environment._upload_input_variable_file(
                     input_variable_value=uploaded
                 )
             else:
                 file_value = file
         else:
-            file_value = await environment._upload_input_variable_file(
+            file_value = await self.environment._upload_input_variable_file(
                 input_variable_value=file
             )
-        await environment._run_extension_action(
+        await self.environment._run_extension_action(
             ServeHtmlRequest(file=file_value),
             timeout=timeout if timeout is not None else 60,
         )
 
     async def close_tab(self, *, timeout: int | None = None) -> None:
         """Closes the active browser tab."""
-        environment = self._direct_browser_environment()
-        response = await environment._run_extension_action(
+        response = await self.environment._run_extension_action(
             CloseTabRequest(), CloseTabResponse, timeout=timeout
         )
-        if response.closes_window and isinstance(environment, BaseBrowserEnvironment):
-            environment._mark_browser_window_closed()
+        if response.closes_window:
+            self.environment._mark_browser_window_closed()
 
     async def wait_for_element(
         self,
@@ -619,7 +600,7 @@ class Agent(Generic[_StructuredOutput]):
 
         Returns True if the element was found, False if no selector matched before timeout.
         """
-        result = await self._direct_browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             WaitForElementRequest(selectors=selectors, state=state, timeout=timeout),
             WaitForElementResponse,
             timeout=timeout // 1000 + 30,
@@ -630,7 +611,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def get_url(self, *, timeout: int | None = None) -> GetUrlResponse:
         """Gets the URL of the current active page."""
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             GetUrlRequest(),
             GetUrlResponse,
             timeout=timeout,
@@ -640,7 +621,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, code: str, timeout: int | None = None
     ) -> JsonValue:
         """Executes JavaScript on the current active page and returns its JSON result."""
-        result = await self._direct_browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             ExecuteJavaScriptOnPageRequest(code=code),
             ExecuteJavaScriptOnPageResponse,
             timeout=timeout,
@@ -649,7 +630,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def print_message(self, *, message: str, timeout: int | None = None) -> None:
         """Prints a message in the Narada extension side panel chat."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             PrintMessageRequest(message=message), timeout=timeout
         )
 
@@ -661,7 +642,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = DEFAULT_HITL_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
         """Prompts the user for one or more input values in the extension UI."""
-        result = await self._browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             PromptForUserInputRequest(
                 prompt_message=prompt_message, variables=variables
             ),
@@ -678,7 +659,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = DEFAULT_HITL_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
         """Prompts the user for a file in the extension UI."""
-        result = await self._browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             PromptForUserFileRequest(
                 variable_name=variable_name,
                 prompt_message=prompt_message,
@@ -697,7 +678,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = DEFAULT_HITL_TIMEOUT_SECONDS,
     ) -> bool:
         """Prompts the user to approve or reject in the extension UI."""
-        result = await self._browser_environment()._run_extension_action(
+        result = await self.environment._run_extension_action(
             UserApprovalRequest(
                 prompt_message=prompt_message,
                 approve_label=approve_label,
@@ -716,7 +697,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = None,
     ) -> ReadGoogleSheetResponse:
         """Reads a range of cells from a Google Sheet."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             ReadGoogleSheetRequest(spreadsheet_id=spreadsheet_id, range=range),
             ReadGoogleSheetResponse,
             timeout=timeout,
@@ -731,7 +712,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = None,
     ) -> AppendGoogleSheetRowResponse:
         """Appends an object as a row using the selected range's first row as headers."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             AppendGoogleSheetRowRequest(
                 spreadsheet_id=spreadsheet_id,
                 header_range=header_range,
@@ -750,7 +731,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = None,
     ) -> ReadExcelSheetResponse:
         """Reads a range of cells from a Microsoft Excel workbook."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             ReadExcelSheetRequest(
                 workbook_url=workbook_url,
                 range=range,
@@ -769,7 +750,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = None,
     ) -> None:
         """Writes a range of cells to a Google Sheet."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             WriteGoogleSheetRequest(
                 spreadsheet_id=spreadsheet_id, range=range, values=values
             ),
@@ -786,7 +767,7 @@ class Agent(Generic[_StructuredOutput]):
         timeout: int | None = None,
     ) -> None:
         """Writes a range of cells to a Microsoft Excel workbook."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             WriteExcelSheetRequest(
                 workbook_url=workbook_url,
                 range=range,
@@ -798,7 +779,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def get_full_html(self, *, timeout: int | None = None) -> GetFullHtmlResponse:
         """Gets the full HTML content of the current page."""
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             GetFullHtmlRequest(),
             GetFullHtmlResponse,
             timeout=timeout,
@@ -808,7 +789,7 @@ class Agent(Generic[_StructuredOutput]):
         self, *, timeout: int | None = None
     ) -> GetSimplifiedHtmlResponse:
         """Gets the simplified HTML content of the current page."""
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             GetSimplifiedHtmlRequest(),
             GetSimplifiedHtmlResponse,
             timeout=timeout,
@@ -816,7 +797,7 @@ class Agent(Generic[_StructuredOutput]):
 
     async def save_pdf_file(self, *, timeout: int | None = None) -> SavePdfFileResponse:
         """Saves the PDF file displayed in the current browser page."""
-        return await self._browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             SavePdfFileRequest(),
             SavePdfFileResponse,
             timeout=timeout,
@@ -826,16 +807,15 @@ class Agent(Generic[_StructuredOutput]):
         self, *, timeout: int | None = None
     ) -> GetScreenshotResponse:
         """Takes a screenshot of the current browser window."""
-        return await self._direct_browser_environment()._run_extension_action(
+        return await self.environment._run_extension_action(
             GetScreenshotRequest(),
             GetScreenshotResponse,
             timeout=timeout,
         )
 
     async def reset_agent_state(self) -> None:
-        env = self._browser_environment()
-        if not hasattr(env, "reset_agent_state"):
+        if not hasattr(self.environment, "reset_agent_state"):
             raise ValueError(
                 f"{type(self.environment).__name__} does not support agent state reset"
             )
-        await env.reset_agent_state()  # type: ignore[attr-defined]
+        await self.environment.reset_agent_state()  # type: ignore[attr-defined]

@@ -13,17 +13,19 @@ from narada import (
     Agent,
     AgentKind,
     AgentSpeed,
+    BaseBrowserEnvironment,
     BedrockConnectionConfig,
     BedrockCredentials,
-    BrowserWorkerEnvironment,
+    ControlRoom,
+    ControlRoomWorkerEnvironment,
     Environment,
     ExternalVectorStore,
     Guardrails,
+    LambdaEnvironment,
     ManagedVectorStore,
     NaradaError,
     ReasoningEffort,
 )
-from narada.environment import BaseBrowserEnvironment
 from narada_core.actions.models import CloseTabRequest, CloseTabResponse
 from pydantic import ValidationError
 
@@ -120,6 +122,56 @@ class _CountingEnvironment(Environment):
         self.initialize_count += 1
 
 
+def test_control_room_reads_dedicated_env_vars_without_cloud_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NARADA_API_KEY", "cloud-org-key")
+    monkeypatch.setenv("NARADA_API_BASE_URL", "https://api.narada.ai/fast/v2")
+    monkeypatch.delenv("NARADA_CONTROL_ROOM_URL", raising=False)
+    monkeypatch.delenv("NARADA_CONTROL_ROOM_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="NARADA_CONTROL_ROOM_URL"):
+        ControlRoom()
+
+    monkeypatch.setenv("NARADA_CONTROL_ROOM_URL", "https://narada.corp.internal/")
+    with pytest.raises(ValueError, match="NARADA_CONTROL_ROOM_API_KEY"):
+        ControlRoom()
+
+    monkeypatch.setenv("NARADA_CONTROL_ROOM_API_KEY", "local-sdk-key")
+    control_room = ControlRoom()
+    worker_a = control_room.worker("finance-vm-01")
+    worker_b = control_room.worker("finance-vm-02")
+
+    assert control_room.url == "https://narada.corp.internal"
+    assert isinstance(worker_a, ControlRoomWorkerEnvironment)
+    assert worker_a.url == "https://narada.corp.internal"
+    assert worker_a.worker_name == "finance-vm-01"
+    assert worker_b.worker_name == "finance-vm-02"
+    assert not hasattr(worker_a, "google_drive")
+    assert not hasattr(worker_a, "vector_stores")
+    assert not hasattr(worker_a, "cloud_browser_session_id")
+
+
+def test_environment_preserves_published_cloud_constructor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NARADA_API_BASE_URL", raising=False)
+
+    class _CustomCloudEnvironment(Environment):
+        pass
+
+    by_key = _CustomCloudEnvironment(api_key="cloud-key")
+    by_headers = Environment(auth_headers={"x-api-key": "header-key"})
+
+    assert by_key._auth_headers == {"x-api-key": "cloud-key"}
+    assert by_key._base_url == "https://api.narada.ai/fast/v2"
+    assert by_key.cloud_browser_session_id is None
+    assert hasattr(by_key, "google_drive")
+    assert hasattr(by_key, "vector_stores")
+    assert by_headers._auth_headers == {"x-api-key": "header-key"}
+    assert by_headers._base_url == "https://api.narada.ai/fast/v2"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("agent_kind", "expected_prompt"),
@@ -132,7 +184,7 @@ class _CountingEnvironment(Environment):
     ("worker_name", "expected_header"),
     [("Test worker", "Test%20worker"), ("München %", "M%C3%BCnchen%20%25")],
 )
-async def test_browser_worker_environment_reuses_dispatch_and_polling(
+async def test_control_room_worker_environment_reuses_dispatch_and_polling(
     monkeypatch: pytest.MonkeyPatch,
     agent_kind: AgentKind,
     expected_prompt: str,
@@ -145,14 +197,13 @@ async def test_browser_worker_environment_reuses_dispatch_and_polling(
     monkeypatch.setattr(
         environment_module.aiohttp, "ClientSession", lambda: fake_session
     )
-    supplied_headers = {"x-api-key": "local-key"}
-    control_room = BrowserWorkerEnvironment(
-        worker_name=worker_name,
-        auth_headers=supplied_headers,
-        base_url="http://control-room/fast/v2/",
+    control_room = ControlRoom(
+        url="http://control-room/fast/v2/",
+        api_key="local-key",
     )
+    worker = control_room.worker(worker_name)
 
-    response = await Agent(environment=control_room, kind=agent_kind).run(
+    response = await Agent(environment=worker, kind=agent_kind).run(
         "Summarize the page"
     )
 
@@ -164,13 +215,12 @@ async def test_browser_worker_environment_reuses_dispatch_and_polling(
         {"x-api-key": "local-key", "x-narada-worker-name": expected_header}
     ]
     assert fake_session.polled_headers == fake_session.dispatched_headers
-    assert supplied_headers == {"x-api-key": "local-key"}
-    assert control_room.worker_name == worker_name
-    assert control_room._base_url == "http://control-room/fast/v2"
+    assert worker.worker_name == worker_name
+    assert worker.url == "http://control-room/fast/v2"
 
 
 @pytest.mark.asyncio
-async def test_browser_worker_environment_sends_primitive_input_variables(
+async def test_control_room_worker_environment_sends_input_variables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -179,16 +229,12 @@ async def test_browser_worker_environment_sends_primitive_input_variables(
     monkeypatch.setattr(
         environment_module.aiohttp, "ClientSession", lambda: fake_session
     )
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker",
-        api_key="local-key",
-        base_url="http://control-room",
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
     )
     inputs = {"customer": "Acme", "max_pages": 2, "include_links": True}
 
-    await Agent(environment=control_room, kind="/Saved_agent").run(
-        "", input_variables=inputs
-    )
+    await Agent(environment=worker, kind="/Saved_agent").run("", input_variables=inputs)
 
     assert fake_session.dispatched_bodies == [
         {
@@ -200,32 +246,44 @@ async def test_browser_worker_environment_sends_primitive_input_variables(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", [[1], {"source": "file"}, BytesIO(b"hello")])
-async def test_browser_worker_environment_rejects_nonprimitive_input_variables(
+async def test_control_room_worker_environment_rejects_local_file_uploads_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
-    value: Any,
 ) -> None:
     import narada.environment as environment_module
 
-    fake_session = _RemoteDispatchFakeClientSession()
-    monkeypatch.setattr(
-        environment_module.aiohttp, "ClientSession", lambda: fake_session
-    )
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker",
-        api_key="local-key",
-        base_url="http://control-room",
-    )
-
-    with pytest.raises(NaradaError, match="only string, number, and boolean"):
-        await Agent(environment=control_room, kind="/Saved_agent").run(
-            "", input_variables={"unsupported": value}
+    def _fail_session(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            "HTTP session should not open when file upload is rejected"
         )
-    assert fake_session.dispatched_bodies == []
+
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
+    )
+    agent = Agent(environment=worker, kind="/Saved_agent")
+
+    upload = BytesIO(b"hello")
+    upload.name = "hello.txt"
+
+    with pytest.raises(NaradaError, match="does not support file uploads"):
+        await agent.run("", attachment=upload)
+
+    with pytest.raises(NaradaError, match="does not support file uploads"):
+        await agent.run("", input_variables={"document": upload})
+
+    with pytest.raises(NaradaError, match="does not support file uploads"):
+        await agent.serve_html(file=upload)
+
+    with pytest.raises(NaradaError, match="does not support file uploads"):
+        await agent.agentic_selector(
+            action={"type": "select_file", "file": upload},
+            selectors={"id": "upload"},
+            fallback_operator_query="Upload file",
+        )
 
 
 @pytest.mark.asyncio
-async def test_browser_worker_environment_shows_rejection(
+async def test_control_room_worker_environment_shows_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -249,20 +307,18 @@ async def test_browser_worker_environment_shows_rejection(
     session.post = lambda url, **kwargs: rejection  # type: ignore[method-assign]
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
 
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker",
-        api_key="local-key",
-        base_url="http://control-room",
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
     )
     with pytest.raises(
         aiohttp.ClientResponseError, match="Worker has no ready extension runtime"
     ) as error:
-        await Agent(environment=control_room).run("Summarize the page")
+        await Agent(environment=worker).run("Summarize the page")
     assert error.value.status == 409
 
 
 @pytest.mark.asyncio
-async def test_browser_worker_environment_runs_browser_actions(
+async def test_control_room_worker_environment_runs_browser_actions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import narada.environment as environment_module
@@ -313,12 +369,10 @@ async def test_browser_worker_environment_runs_browser_actions(
 
     session = ActionSession()
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", lambda: session)
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker",
-        api_key="local-key",
-        base_url="http://control-room",
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
     )
-    agent = Agent(environment=control_room)
+    agent = Agent(environment=worker)
 
     assert (await agent.get_url()).url == "https://example.com/record"
     await agent.go_to_url(url="https://example.com/next")
@@ -378,6 +432,42 @@ async def test_browser_worker_environment_runs_browser_actions(
 
 
 @pytest.mark.asyncio
+async def test_lambda_environment_rejects_browser_actions_before_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import narada.environment as environment_module
+
+    def _fail_session(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            "HTTP session should not open for unsupported browser actions"
+        )
+
+    monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
+    agent = Agent(environment=LambdaEnvironment(api_key="test-key"))
+
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.get_url()
+
+    upload = BytesIO(b"<html></html>")
+    upload.name = "page.html"
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.serve_html(file=upload)
+
+    with pytest.raises(
+        ValueError, match="LambdaEnvironment does not support browser actions"
+    ):
+        await agent.agentic_selector(
+            action={"type": "select_file", "file": upload},
+            selectors={"id": "upload"},
+            fallback_operator_query="Upload file",
+        )
+
+
+@pytest.mark.asyncio
 async def test_control_room_browser_action_reports_worker_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -395,13 +485,11 @@ async def test_control_room_browser_action_reports_worker_error(
     monkeypatch.setattr(
         environment_module.aiohttp, "ClientSession", RejectedActionSession
     )
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker",
-        api_key="local-key",
-        base_url="http://control-room",
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
     )
     with pytest.raises(NaradaError, match="Current tab is unavailable"):
-        await Agent(environment=control_room).get_url()
+        await Agent(environment=worker).get_url()
 
 
 @pytest.mark.asyncio
@@ -433,14 +521,14 @@ async def test_control_room_browser_action_preserves_http_error_detail(
             return RejectedResponse({"detail": "Specific Control Room error"})
 
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", ActionSession)
-    control_room = BrowserWorkerEnvironment(
-        worker_name="Test worker", api_key="local-key", base_url="http://control-room"
+    worker = ControlRoom(url="http://control-room", api_key="local-key").worker(
+        "Test worker"
     )
 
     with pytest.raises(
         aiohttp.ClientResponseError, match="Specific Control Room error"
     ) as error:
-        await Agent(environment=control_room).get_url()
+        await Agent(environment=worker).get_url()
     assert error.value.status == (404 if reject_poll else 409)
 
 
@@ -873,7 +961,9 @@ async def test_memory_rejects_critic_before_dispatch():
 
 
 @pytest.mark.asyncio
-async def test_browser_worker_environment_rejects_critic_before_dispatch(monkeypatch):
+async def test_control_room_worker_environment_rejects_critic_before_dispatch(
+    monkeypatch,
+):
     import narada.environment as environment_module
     from narada_core.models import CriticConfig
 
@@ -883,12 +973,11 @@ async def test_browser_worker_environment_rejects_critic_before_dispatch(monkeyp
         )
 
     monkeypatch.setattr(environment_module.aiohttp, "ClientSession", _fail_session)
-    env = BrowserWorkerEnvironment(
-        base_url="https://control-room.example",
+    env = ControlRoom(
+        url="https://control-room.example",
         api_key="sdk-key",
-        worker_name="worker-1",
-    )
-    with pytest.raises(ValueError, match="critic"):
+    ).worker("worker-1")
+    with pytest.raises(NaradaError, match="critic"):
         await Agent(environment=env).run(
             "task",
             critic=CriticConfig(prompt="check task"),
