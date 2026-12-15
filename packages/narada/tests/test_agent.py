@@ -27,6 +27,7 @@ from narada import (
     ReasoningEffort,
 )
 from narada_core.actions.models import CloseTabRequest, CloseTabResponse
+from narada_core.tracing.model import parse_action_trace
 from pydantic import ValidationError
 
 
@@ -548,6 +549,176 @@ async def test_agent_close_tab_dispatches_extension_action() -> None:
     assert env._run_extension_action.await_args.args[1] is CloseTabResponse
     assert env._run_extension_action.await_args.kwargs == {"timeout": 15}
     assert env.browser_window_id == "window-1"
+
+
+@pytest.mark.asyncio
+async def test_desktop_actions_wire_payloads() -> None:
+    env = BaseBrowserEnvironment(auth_headers={}, browser_window_id="window")
+    env._run_extension_action = AsyncMock()  # type: ignore[method-assign]
+    agent = Agent(environment=env)
+
+    path = r"C:\Users\Reports\app.exe"
+    assert (
+        await agent.open_desktop_application(executable_path=path, timeout=40) is None
+    )
+    uia = {"technology": "uia", "path_locator": "path:1"}
+    assert (
+        await agent.desktop_agentic_selector(
+            window_title="Reports",
+            selectors={
+                **uia,
+                "automation_id": "report",
+                "element_id": "id",
+                "control_type": "Edit",
+                "element_name": "Name",
+                "window_locator": "win",
+                "locator": "loc",
+                "window_exe_path": path,
+                "window_title_contains": "(2026)",
+                "bounding_rect": [0, 1, 2, 3],
+                "window_rect": [0, 1, 20, 30],
+                "index_path": [0, 1],
+                "index_path_walker": "control",
+                "top_props": ["top"],
+                "parent_props": ["parent"],
+                "element_props": ["element"],
+                "uia_window_click_fraction": [0.25, 0.75],
+            },
+            action={"type": "type", "text": "{{$x}}", "press_enter": True},
+            timeout=45,
+        )
+        is None
+    )
+    await agent.desktop_agentic_selector(
+        window_title="Reports", selectors=uia, action={"type": "click"}
+    )
+    await agent.desktop_agentic_selector(
+        window_title="Reports",
+        selectors={"technology": "jab", "index_in_parent": 0},
+        action={"type": "double_click"},
+    )
+    await agent.desktop_agentic_selector(
+        window_title="Reports",
+        selectors={
+            "technology": "jab",
+            "cpu_architecture": "x86",
+            "role_path": [{"indexInParent": 2}],
+            "jab_click_offset_fraction": [0, 1],
+        },
+        action={"type": "send_key", "key": "PageDown"},
+    )
+
+    calls = env._run_extension_action.await_args_list
+    assert [call.kwargs["timeout"] for call in calls] == [40, 45, None, None, None]
+    actions = [call.args[0].model_dump() for call in calls]
+
+    base = {"name": "desktop_agentic_selector", "window_title": "Reports"}
+    assert actions == [
+        {"name": "open_desktop_application", "executable_path": path},
+        {
+            **base,
+            "selectors": {
+                "technology": "uia",
+                "values": {
+                    "pathLocator": "path:1",
+                    "automationId": "report",
+                    "elementId": "id",
+                    "controlType": "Edit",
+                    "elementName": "Name",
+                    "windowLocator": "win",
+                    "locator": "loc",
+                    "windowExePath": path,
+                    "windowTitleContains": "(2026)",
+                    "boundingRect": [0, 1, 2, 3],
+                    "windowRect": [0, 1, 20, 30],
+                    "indexPath": [0, 1],
+                    "indexPathWalker": "control",
+                    "topProps": ["top"],
+                    "parentProps": ["parent"],
+                    "elementProps": ["element"],
+                    "uiaWindowClickFraction": [0.25, 0.75],
+                },
+            },
+            "action": {"type": "type", "text": "{{$x}}", "sendEnter": True},
+        },
+        {
+            **base,
+            "selectors": {"technology": "uia", "values": {"pathLocator": "path:1"}},
+            "action": {"type": "click"},
+        },
+        {
+            **base,
+            "selectors": {
+                "technology": "jab",
+                "cpuArchitecture": "x64",
+                "values": {"indexInParent": 0},
+            },
+            "action": {"type": "double_click"},
+        },
+        {
+            **base,
+            "selectors": {
+                "technology": "jab",
+                "cpuArchitecture": "x86",
+                "values": {
+                    "rolePath": [{"indexInParent": 2}],
+                    "jabClickOffsetFraction": [0, 1],
+                },
+            },
+            "action": {"type": "sendKey", "key": "PageDown"},
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_desktop_validation_precedes_dispatch() -> None:
+    env = BaseBrowserEnvironment(auth_headers={}, browser_window_id="window")
+    env._run_extension_action = AsyncMock()  # type: ignore[method-assign]
+    agent = Agent(environment=env)
+
+    with pytest.raises(ValidationError):
+        await agent.open_desktop_application(executable_path="  ")
+    uia = {"technology": "uia", "path_locator": "path:1"}
+    for title, selectors in [
+        (" ", uia),
+        ("Reports", {"technology": "uia"}),
+        ("Reports", {**uia, "path_locator": "\t"}),
+        ("Reports", {**uia, "automationId": "wrong"}),
+        ("Reports", {"technology": "jab", "role": "button", "typo": 1}),
+        (
+            "Reports",
+            {
+                "technology": "jab",
+                "role": " ",
+                "description": " ",
+                "role_path": [],
+                "element_name": " ",
+            },
+        ),
+        ("Reports", {"technology": "unknown"}),
+    ]:
+        with pytest.raises(ValidationError):
+            await agent.desktop_agentic_selector(
+                window_title=title, selectors=selectors, action={"type": "click"}
+            )
+    with pytest.raises(ValidationError):
+        await agent.desktop_agentic_selector(
+            window_title="Reports",
+            selectors=uia,
+            action={"type": "send_key", "key": "F13"},
+        )
+    env._run_extension_action.assert_not_awaited()
+
+
+def test_desktop_action_traces() -> None:
+    traces = [
+        {"step_type": step_type, "description": "desktop", **extra}
+        for step_type in ["desktopAgenticSelector", "openDesktopApplication"]
+        for extra in [{}, {"url": "about:blank"}]
+    ]
+    assert [
+        step.model_dump(exclude_none=True) for step in parse_action_trace(traces)
+    ] == traces
 
 
 @pytest.mark.asyncio

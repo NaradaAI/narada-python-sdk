@@ -197,6 +197,18 @@ class GoToUrlTrace(TypedDict):
     description: str
 
 
+class DesktopAgenticSelectorTrace(TypedDict):
+    step_type: Literal["desktopAgenticSelector"]
+    url: NotRequired[str]
+    description: str
+
+
+class OpenDesktopApplicationTrace(TypedDict):
+    step_type: Literal["openDesktopApplication"]
+    url: NotRequired[str]
+    description: str
+
+
 class ResizeWindowTrace(TypedDict):
     step_type: Literal["resizeWindow"]
     url: str
@@ -476,6 +488,8 @@ class PythonAgentRunTrace(TypedDict):
 
 ApaStepTrace = (
     GoToUrlTrace
+    | DesktopAgenticSelectorTrace
+    | OpenDesktopApplicationTrace
     | ResizeWindowTrace
     | ServeHtmlTrace
     | GetUrlTrace

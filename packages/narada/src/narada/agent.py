@@ -24,6 +24,9 @@ from narada_core.actions.models import (
     CloseTabRequest,
     CloseTabResponse,
     CriticResult,
+    DesktopAgenticSelectorAction,
+    DesktopAgenticSelectorRequest,
+    DesktopSelectors,
     ExecuteJavaScriptOnPageRequest,
     ExecuteJavaScriptOnPageResponse,
     GetFullHtmlRequest,
@@ -36,6 +39,7 @@ from narada_core.actions.models import (
     GetUrlResponse,
     GoToUrlRequest,
     JsonValue,
+    OpenDesktopApplicationRequest,
     PressKeyEventItem,
     PressKeyRequest,
     PrintMessageRequest,
@@ -538,6 +542,41 @@ class Agent(Generic[_StructuredOutput]):
         """Navigates the active page in this window to the given URL."""
         return await self.environment._run_extension_action(
             GoToUrlRequest(url=url, new_tab=new_tab), timeout=timeout
+        )
+
+    async def open_desktop_application(
+        self, *, executable_path: str, timeout: int | None = None
+    ) -> None:
+        """Launch an application on the machine running the targeted browser window.
+
+        Requires Windows, the Narada Desktop Bridge and the enterprise extension.
+        The API rejects accounts without desktop automation access. Returns once
+        the launch is issued, before the application window is necessarily ready.
+        """
+        await self.environment._run_extension_action(
+            OpenDesktopApplicationRequest(executable_path=executable_path),
+            timeout=timeout,
+        )
+
+    async def desktop_agentic_selector(
+        self,
+        *,
+        window_title: str,
+        selectors: DesktopSelectors,
+        action: DesktopAgenticSelectorAction,
+        timeout: int | None = None,
+    ) -> None:
+        """Act on a desktop element on the machine running the targeted browser window.
+
+        Requires Windows, the Narada Desktop Bridge and the enterprise extension.
+        The API rejects accounts without desktop automation access. UIA waits up
+        to 10 seconds for the window. window_title_contains is a literal substring.
+        """
+        await self.environment._run_extension_action(
+            DesktopAgenticSelectorRequest(
+                window_title=window_title, selectors=selectors, action=action
+            ),
+            timeout=timeout,
         )
 
     async def resize_window(
