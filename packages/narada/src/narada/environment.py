@@ -45,6 +45,7 @@ from narada_core.actions.models import (
     CloseWindowRequest,
     ExtensionActionRequest,
     ExtensionActionResponse,
+    GetUrlRequest,
     HitlInputMetadata,
 )
 from narada_core.errors import (
@@ -124,6 +125,9 @@ _INITIALIZATION_ERROR_INDICATOR_SELECTOR = "#narada-initialization-error"
 _BROWSER_WINDOW_ID_OBSERVER_KEY = "narada.sdk.browserWindowIdObserver"
 _BROWSER_WINDOW_ID_OBSERVER_LEGACY_GLOBAL = "__naradaBrowserWindowIdObserver"
 _SIDE_PANEL_RESET_TIMEOUT_SECONDS = 30
+_SIDE_PANEL_RETRY_SECONDS = 3
+# One reconnect precedes the probe, leaving eight three-second intervals.
+_SIDE_PANEL_PROBE_TIMEOUT_SECONDS = 24
 _CDP_CLEANUP_TIMEOUT_SECONDS = 1
 _BROWSER_PROCESS_CLOSE_TIMEOUT_SECONDS = 5
 _WINDOWS_EXTENSION_MISSING_RETRY_COUNT = 3
@@ -1160,35 +1164,14 @@ class _BaseEnvironment(ABC):
             raise NaradaError(
                 f"{type(self).__name__} does not support browser extension actions"
             )
-        action_execution_id = f"action_{uuid4().hex}"
-        body = {
-            "action": request.model_dump(),
-            "actionExecutionId": action_execution_id,
-            "browserWindowId": browser_window_id,
-        }
-        remote_dispatch_request_id = os.environ.get(_REMOTE_DISPATCH_REQUEST_ID_ENV_VAR)
-        if remote_dispatch_request_id is not None:
-            body["requestId"] = remote_dispatch_request_id
-        remote_dispatch_api_key_id = os.environ.get(_REMOTE_DISPATCH_API_KEY_ID_ENV_VAR)
-        if remote_dispatch_api_key_id is not None:
-            body["apiKeyId"] = remote_dispatch_api_key_id
-        if timeout is not None:
-            body["timeout"] = timeout
-
         with log_duration(logger, "extension_action", request.name):
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    f"{self._base_url}/extension-actions",
-                    headers=self._auth_headers,
-                    json=body,
-                    # Don't specify `timeout` here as the (soft) timeout is handled by the server.
-                ) as resp:
-                    if resp.status == HTTPStatus.GATEWAY_TIMEOUT:
-                        raise NaradaTimeoutError
-                    await _raise_for_status(resp)
-                    resp_json = await resp.json()
-
-            response = ExtensionActionResponse.model_validate(resp_json)
+            response = await self._send_extension_action(
+                request,
+                browser_window_id,
+                timeout=timeout,
+                request_id=os.environ.get(_REMOTE_DISPATCH_REQUEST_ID_ENV_VAR),
+                api_key_id=os.environ.get(_REMOTE_DISPATCH_API_KEY_ID_ENV_VAR),
+            )
             if response.status == "error":
                 raise NaradaError(response.error)
             if response.status == "aborted":
@@ -1199,6 +1182,39 @@ class _BaseEnvironment(ABC):
 
         assert response.data is not None
         return response_model.model_validate_json(response.data)
+
+    async def _send_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        browser_window_id: str,
+        *,
+        timeout: int | None,
+        request_id: str | None = None,
+        api_key_id: str | None = None,
+    ) -> ExtensionActionResponse:
+        body = {
+            "action": request.model_dump(),
+            "actionExecutionId": f"action_{uuid4().hex}",
+            "browserWindowId": browser_window_id,
+        }
+        if request_id is not None:
+            body["requestId"] = request_id
+        if api_key_id is not None:
+            body["apiKeyId"] = api_key_id
+        if timeout is not None:
+            body["timeout"] = timeout
+
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{self._base_url}/extension-actions",
+                headers=self._auth_headers,
+                json=body,
+                # Don't specify `timeout` here as the (soft) timeout is handled by the server.
+            ) as resp:
+                if resp.status == HTTPStatus.GATEWAY_TIMEOUT:
+                    raise NaradaTimeoutError
+                await _raise_for_status(resp)
+                return ExtensionActionResponse.model_validate(await resp.json())
 
 
 class Environment(_BaseEnvironment):
@@ -1551,6 +1567,13 @@ class _PlaywrightLifecycleMixin:
 
 
 class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
+    """Launch or attach to a local Chrome window.
+
+    If Chrome hides the panel from DevTools, startup can verify it with a
+    read-only `get_url` action. The active tab's URL passes through Narada's
+    extension action service and the SDK discards it.
+    """
+
     _browser_process_id: int | None
     _config: BrowserConfig
     _context: BrowserContext | None
@@ -1704,6 +1727,39 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
         self._context = launch_browser_result.browser_context
         self._playwright_browser = cast(Browser, self._context.browser)
 
+    async def _probe_side_panel(self, browser_window_id: str) -> _SidePanelMatch | None:
+        # Chrome 159 can hide policy-installed extensions from both Playwright and
+        # Target.getTargets. Only the signed-in panel for this window can answer.
+        # Use the transport directly because start() already holds the init lock.
+        try:
+            async with asyncio.timeout(
+                _SIDE_PANEL_PROBE_TIMEOUT_SECONDS + _SIDE_PANEL_RETRY_SECONDS
+            ):
+                response = await self._send_extension_action(
+                    GetUrlRequest(),
+                    browser_window_id,
+                    timeout=_SIDE_PANEL_PROBE_TIMEOUT_SECONDS,
+                )
+        except (
+            NaradaTimeoutError,
+            TimeoutError,
+            aiohttp.ClientError,
+            ValueError,
+        ) as exc:
+            logger.debug(
+                "Side panel probe failed (%s, HTTP status=%s)",
+                type(exc).__name__,
+                exc.status if isinstance(exc, aiohttp.ClientResponseError) else None,
+            )
+            return None
+
+        if response.status != "success":
+            return None
+
+        # Both local launch modes use the default browser context for downloads.
+        logger.debug("Narada side panel confirmed via extension action")
+        return _SidePanelMatch(page=None, target_id=None, browser_context_id=None)
+
     async def _initialize_in_existing_browser_window(self) -> None:
         """Initializes the Narada extension in an existing browser window.
 
@@ -1760,6 +1816,8 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
         side_panel_url = create_side_panel_url(self._config, browser_window_id)
         with log_duration(logger, "start", "find_side_panel"):
             side_panel_match = await _find_side_panel_match(browser, side_panel_url)
+            if side_panel_match is None:
+                side_panel_match = await self._probe_side_panel(browser_window_id)
         if side_panel_match is None:
             raise NaradaTimeoutError("Timed out waiting for Narada side panel page")
 
@@ -1908,7 +1966,6 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
         # CDP, otherwise Playwright can see an empty context with no pages.
         await asyncio.sleep(2)
 
-        browser_window_id = None
         side_panel_match = None
         max_cdp_connect_attempts = 10
         browser_window_id_timeout_count = 0
@@ -1921,43 +1978,23 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
         # etc.) and navigating it would break the initialization flow.
         did_initial_navigation = False
 
-        for attempt in range(max_cdp_connect_attempts):
+        async def connect_cdp(attempt: int) -> Browser | None:
             try:
                 with log_duration(logger, "start", "connect_cdp", attempt=attempt + 1):
-                    browser = await playwright.chromium.connect_over_cdp(config.cdp_url)
+                    return await playwright.chromium.connect_over_cdp(config.cdp_url)
             except Exception:
                 # The browser process might not be immediately ready to accept CDP connections.
                 # Retry a few times before giving up.
                 if attempt == max_cdp_connect_attempts - 1:
                     raise
                 await asyncio.sleep(2)
-                continue
+                return None
 
+        for attempt in range(max_cdp_connect_attempts):
+            browser = await connect_cdp(attempt)
+            if browser is None:
+                continue
             context = browser.contexts[0]
-
-            if browser_window_id is not None:
-                side_panel_url = create_side_panel_url(config, browser_window_id)
-                with log_duration(
-                    logger, "start", "find_side_panel", attempt=attempt + 1
-                ):
-                    side_panel_match = await _find_side_panel_match(
-                        browser, side_panel_url
-                    )
-                if side_panel_match is not None:
-                    break
-
-                if attempt == max_cdp_connect_attempts - 1:
-                    if restart_on_autoload_failure:
-                        raise _BrowserAutoloadRestartRequired(
-                            "Narada side panel was unavailable after extension autoload"
-                        )
-                    raise NaradaTimeoutError(
-                        "Timed out waiting for Narada side panel page"
-                    )
-
-                await browser.close()
-                await asyncio.sleep(3)
-                continue
 
             # If proxy auth is needed, set up the handler at browser level then navigate to the
             # initialization page. After navigation succeeds, Chrome has cached the proxy
@@ -2018,8 +2055,26 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
                     await browser.close()
                     await asyncio.sleep(3)
                     continue
+                break
 
-                side_panel_url = create_side_panel_url(config, browser_window_id)
+            if attempt < max_cdp_connect_attempts - 1:
+                await browser.close()
+                await asyncio.sleep(3)
+        else:
+            raise NaradaTimeoutError("Timed out waiting for initialization page")
+
+        side_panel_url = create_side_panel_url(config, browser_window_id)
+        first_lookup = attempt
+        panel_probe: asyncio.Task[_SidePanelMatch | None] | None = None
+        try:
+            for attempt in range(first_lookup, max_cdp_connect_attempts):
+                if attempt != first_lookup:
+                    connected = await connect_cdp(attempt)
+                    if connected is None:
+                        continue
+                    browser = connected
+                    context = browser.contexts[0]
+
                 with log_duration(
                     logger, "start", "find_side_panel", attempt=attempt + 1
                 ):
@@ -2029,8 +2084,24 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
                 if side_panel_match is not None:
                     break
 
-            if attempt == max_cdp_connect_attempts - 1:
-                if browser_window_id is not None:
+                # Allow one reconnect for ordinary discovery, then spend the time
+                # between CDP attempts waiting for the same window's action.
+                last_attempt = attempt == max_cdp_connect_attempts - 1
+                if panel_probe is None and (attempt != first_lookup or last_attempt):
+                    panel_probe = asyncio.create_task(
+                        self._probe_side_panel(browser_window_id)
+                    )
+                if panel_probe is not None and not panel_probe.done():
+                    await asyncio.wait(
+                        {panel_probe},
+                        timeout=None if last_attempt else _SIDE_PANEL_RETRY_SECONDS,
+                    )
+                if panel_probe is not None and panel_probe.done():
+                    side_panel_match = panel_probe.result()
+                    if side_panel_match is not None:
+                        break
+
+                if last_attempt:
                     if restart_on_autoload_failure:
                         raise _BrowserAutoloadRestartRequired(
                             "Narada side panel was unavailable after extension autoload"
@@ -2038,14 +2109,14 @@ class BrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment):
                     raise NaradaTimeoutError(
                         "Timed out waiting for Narada side panel page"
                     )
-                raise NaradaTimeoutError("Timed out waiting for initialization page")
+                await browser.close()
+                if panel_probe is None or panel_probe.done():
+                    await asyncio.sleep(_SIDE_PANEL_RETRY_SECONDS)
+        finally:
+            if panel_probe is not None:
+                panel_probe.cancel()
+                await asyncio.gather(panel_probe, return_exceptions=True)
 
-            # Close the current CDP connection and try again.
-            await browser.close()
-            await asyncio.sleep(3)
-
-        # These are impossible as we would've raised an exception above otherwise.
-        assert browser_window_id is not None
         assert side_panel_match is not None
 
         if config.interactive:

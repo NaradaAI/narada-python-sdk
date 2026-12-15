@@ -18,6 +18,8 @@ from narada_core.actions.models import (
     CloseTabRequest,
     CloseTabResponse,
     CloseWindowRequest,
+    ExtensionActionResponse,
+    GetUrlRequest,
 )
 from narada_core.errors import (
     NaradaExtensionMissingError,
@@ -2565,10 +2567,14 @@ async def test_launch_browser_limits_browser_window_id_timeout_retries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("side_panel_appears", [True, False])
+@pytest.mark.parametrize(
+    ("discovery", "connections"),
+    [("cdp", 2), ("late_cdp", 3), ("panel", 2), ("missing", 10)],
+)
 async def test_launch_browser_does_not_reread_known_browser_window_id(
     monkeypatch: pytest.MonkeyPatch,
-    side_panel_appears: bool,
+    discovery: str,
+    connections: int,
 ) -> None:
     import narada.environment as environment_module
 
@@ -2640,11 +2646,22 @@ async def test_launch_browser_does_not_reread_known_browser_window_id(
         target_id="target-123",
         browser_context_id="browser-context-123",
     )
-    find_side_panel_match = AsyncMock(
-        side_effect=(
-            [None, None, side_panel_match] if side_panel_appears else [None] * 10
-        )
-    )
+    matches: list[environment_module._SidePanelMatch | None] = [None] * connections
+    if discovery in ("cdp", "late_cdp"):
+        matches[-1] = side_panel_match
+    find_side_panel_match = AsyncMock(side_effect=matches)
+    monkeypatch.setattr(environment_module, "_SIDE_PANEL_RETRY_SECONDS", 0)
+    pending = asyncio.get_running_loop().create_future()
+
+    async def reply(*args: object, **kwargs: object) -> ExtensionActionResponse:
+        if discovery == "late_cdp":
+            await pending
+        if discovery == "missing":
+            raise NaradaTimeoutError
+        return ExtensionActionResponse(status="success")
+
+    send_action = AsyncMock(side_effect=reply)
+    monkeypatch.setattr(env, "_send_extension_action", send_action)
     monkeypatch.setattr(
         environment_module,
         "_find_side_panel_match",
@@ -2652,12 +2669,24 @@ async def test_launch_browser_does_not_reread_known_browser_window_id(
     )
     playwright = Playwright(state)
 
-    if side_panel_appears:
+    if discovery != "missing":
         result = await env._launch_browser(  # type: ignore[arg-type]
             playwright,
             env._config,
         )
-        assert result.side_panel_match is side_panel_match
+        if discovery in ("cdp", "late_cdp"):
+            assert result.side_panel_match is side_panel_match
+            if discovery == "cdp":
+                send_action.assert_not_awaited()
+            else:
+                assert pending.cancelled()
+        else:
+            send_action.assert_awaited_once_with(
+                GetUrlRequest(), "browser-window-123", timeout=24
+            )
+            assert result.side_panel_match == environment_module._SidePanelMatch(
+                page=None, target_id=None, browser_context_id=None
+            )
     else:
         with pytest.raises(NaradaTimeoutError, match="side panel page"):
             await env._launch_browser(  # type: ignore[arg-type]
@@ -2666,9 +2695,10 @@ async def test_launch_browser_does_not_reread_known_browser_window_id(
             )
 
     wait_for_browser_window_id.assert_awaited_once()
-    assert playwright.chromium.connect_count == (3 if side_panel_appears else 10)
+    assert playwright.chromium.connect_count == connections
 
-    if not side_panel_appears:
+    if discovery == "missing":
+        send_action.assert_awaited_once()
         wait_for_browser_window_id.reset_mock()
         find_side_panel_match.reset_mock(side_effect=True)
         find_side_panel_match.side_effect = [None] * 10
