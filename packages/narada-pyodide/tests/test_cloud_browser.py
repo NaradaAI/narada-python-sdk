@@ -1562,15 +1562,11 @@ async def test_agentic_selector_returns_verification_status(
     payload = json.loads(pyfetch.await_args.kwargs["body"])
     assert payload["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {"type": "click"},
-                "selectors": {
-                    "ariaLabel": {"value": "Submit"},
-                    "tagName": {"value": "button"},
-                },
-            }
-        ],
+        "action": {"type": "click"},
+        "selectors": {
+            "ariaLabel": {"value": "Submit"},
+            "tagName": {"value": "button"},
+        },
         "fallback_operator_query": "Click the submit button",
         "fallback_agent_type": "operator",
         "fallback_speed": "standard",
@@ -1651,15 +1647,11 @@ async def test_agentic_selector_preserves_file_value_for_select_file(
     payload = json.loads(pyfetch.await_args.kwargs["body"])
     assert payload["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {"type": "selectFile", "file": file_value},
-                "selectors": {
-                    "type": {"value": "file"},
-                    "tagName": {"value": "input"},
-                },
-            }
-        ],
+        "action": {"type": "selectFile", "file": file_value},
+        "selectors": {
+            "type": {"value": "file"},
+            "tagName": {"value": "input"},
+        },
         "fallback_operator_query": "Select the invoice file",
         "fallback_agent_type": "operator",
         "fallback_speed": "standard",
@@ -1690,12 +1682,8 @@ async def test_agentic_selector_serializes_fallback_model_and_speed(
     payload = json.loads(pyfetch.await_args.kwargs["body"])
     assert payload["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {"type": "click"},
-                "selectors": {"tagName": {"value": "button"}},
-            }
-        ],
+        "action": {"type": "click"},
+        "selectors": {"tagName": {"value": "button"}},
         "fallback_operator_query": "Click the submit button",
         "fallback_agent_type": "operatorMini",
         "fallback_speed": "fast",
@@ -1725,6 +1713,10 @@ async def test_agentic_selector_batch_with_one_action_normalizes_value_response(
     assert isinstance(result, AgenticSelectorBatchResponse)
     assert result.values == ["Hello"]
     assert result.verified is None
+    payload = json.loads(pyfetch.await_args.kwargs["body"])
+    assert payload["action"]["actions"] == [
+        {"action": {"type": "getText"}, "selectors": {"id": {"value": "title"}}}
+    ]
 
 
 @pytest.mark.asyncio
@@ -2182,12 +2174,8 @@ async def test_text_selectors_dispatch_without_a_mode(
     else:
         await agent.wait_for_element(selectors=selectors, state="visible", timeout=1000)
     action = json.loads(pyfetch.await_args.kwargs["body"])["action"]
-    if method == "agentic_selector":
-        dispatched_selectors = action["actions"][0]["selectors"]
-    else:
-        dispatched_selectors = action["selectors"]
-    assert dispatched_selectors == expected
-    assert "selectorMode" not in dispatched_selectors
+    assert action["selectors"] == expected
+    assert "selectorMode" not in action["selectors"]
 
 
 @pytest.mark.asyncio

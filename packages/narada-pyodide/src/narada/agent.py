@@ -15,6 +15,7 @@ from narada_core.actions.models import (
     AgenticSelectorAction,
     AgenticSelectorBatchRequest,
     AgenticSelectorBatchResponse,
+    AgenticSelectorRequest,
     AgenticSelectorResponse,
     AgenticSelectors,
     AgenticSelectorTarget,
@@ -458,8 +459,9 @@ class Agent(Generic[_StructuredOutput]):
                         input_variable_value=action["file"]
                     ),
                 }
-            request = AgenticSelectorBatchRequest(
-                actions=[{"action": normalized_action, "selectors": selectors}],
+            request = AgenticSelectorRequest(
+                action=normalized_action,
+                selectors=selectors,
                 fallback_operator_query=fallback_operator_query,
                 fallback_agent_type=fallback_agent_type,
                 fallback_speed=fallback_speed,

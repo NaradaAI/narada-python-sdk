@@ -308,15 +308,11 @@ async def test_agentic_selector_returns_verification_status(
     assert result.verified is False
     assert fake_session.post_bodies[0]["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {"type": "click"},
-                "selectors": {
-                    "ariaLabel": {"value": "Submit"},
-                    "tagName": {"value": "button"},
-                },
-            }
-        ],
+        "action": {"type": "click"},
+        "selectors": {
+            "ariaLabel": {"value": "Submit"},
+            "tagName": {"value": "button"},
+        },
         "fallback_operator_query": "Click the submit button",
         "fallback_agent_type": "operator",
         "fallback_speed": "standard",
@@ -356,23 +352,19 @@ async def test_agentic_selector_uploads_local_file_for_select_file(
     assert uploaded_files == [invoice]
     assert fake_session.post_bodies[0]["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {
-                    "type": "selectFile",
-                    "file": {
-                        "source": "remoteDispatchUpload",
-                        "id": "user-123/uploads/invoice.pdf",
-                        "filename": "invoice.pdf",
-                        "mimeType": "application/pdf",
-                    },
-                },
-                "selectors": {
-                    "type": {"value": "file"},
-                    "tagName": {"value": "input"},
-                },
+        "action": {
+            "type": "selectFile",
+            "file": {
+                "source": "remoteDispatchUpload",
+                "id": "user-123/uploads/invoice.pdf",
+                "filename": "invoice.pdf",
+                "mimeType": "application/pdf",
             },
-        ],
+        },
+        "selectors": {
+            "type": {"value": "file"},
+            "tagName": {"value": "input"},
+        },
         "fallback_operator_query": "Select the invoice file",
         "fallback_agent_type": "operator",
         "fallback_speed": "standard",
@@ -403,12 +395,8 @@ async def test_agentic_selector_serializes_fallback_model_and_speed(
 
     assert fake_session.post_bodies[0]["action"] == {
         "name": "agentic_selector",
-        "actions": [
-            {
-                "action": {"type": "click"},
-                "selectors": {"tagName": {"value": "button"}},
-            }
-        ],
+        "action": {"type": "click"},
+        "selectors": {"tagName": {"value": "button"}},
         "fallback_operator_query": "Click the submit button",
         "fallback_agent_type": "operatorMini",
         "fallback_speed": "fast",
@@ -435,7 +423,7 @@ async def test_agentic_selector_serializes_press_enter_for_fill(
         fallback_operator_query="Fill the search box and press Enter",
     )
 
-    assert fake_session.post_bodies[0]["action"]["actions"][0]["action"] == {
+    assert fake_session.post_bodies[0]["action"]["action"] == {
         "type": "fill",
         "value": "Narada AI",
         "pressEnter": True,
@@ -545,6 +533,9 @@ async def test_agentic_selector_batch_with_one_action_normalizes_value_response(
     assert isinstance(result, AgenticSelectorBatchResponse)
     assert result.values == ["Hello"]
     assert result.verified is None
+    assert fake_session.post_bodies[0]["action"]["actions"] == [
+        {"action": {"type": "getText"}, "selectors": {"id": {"value": "title"}}}
+    ]
 
 
 @pytest.mark.asyncio
@@ -666,12 +657,8 @@ async def test_text_selectors_dispatch_without_a_mode(
     else:
         await agent.wait_for_element(selectors=selectors, state="visible", timeout=1000)
     action = fake_session.post_bodies[0]["action"]
-    if method == "agentic_selector":
-        dispatched_selectors = action["actions"][0]["selectors"]
-    else:
-        dispatched_selectors = action["selectors"]
-    assert dispatched_selectors == expected
-    assert "selectorMode" not in dispatched_selectors
+    assert action["selectors"] == expected
+    assert "selectorMode" not in action["selectors"]
 
 
 @pytest.mark.asyncio

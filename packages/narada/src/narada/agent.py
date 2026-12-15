@@ -466,25 +466,15 @@ class Agent(Generic[_StructuredOutput]):
                         input_variable_value=action["file"]
                     ),
                 }
-            if isinstance(self.environment, ControlRoomWorkerEnvironment):
-                request = AgenticSelectorRequest(
-                    action=normalized_action,
-                    selectors=selectors,
-                    fallback_operator_query=fallback_operator_query,
-                    fallback_agent_type=fallback_agent_type,
-                    fallback_speed=fallback_speed,
-                    verification_description=verification_description,
-                    verification_delay_ms=verification_delay_ms,
-                )
-            else:
-                request = AgenticSelectorBatchRequest(
-                    actions=[{"action": normalized_action, "selectors": selectors}],
-                    fallback_operator_query=fallback_operator_query,
-                    fallback_agent_type=fallback_agent_type,
-                    fallback_speed=fallback_speed,
-                    verification_description=verification_description,
-                    verification_delay_ms=verification_delay_ms,
-                )
+            request = AgenticSelectorRequest(
+                action=normalized_action,
+                selectors=selectors,
+                fallback_operator_query=fallback_operator_query,
+                fallback_agent_type=fallback_agent_type,
+                fallback_speed=fallback_speed,
+                verification_description=verification_description,
+                verification_delay_ms=verification_delay_ms,
+            )
             if (
                 action["type"] in {"get_text", "get_property"}
                 or request.verification_description is not None
