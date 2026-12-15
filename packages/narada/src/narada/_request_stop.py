@@ -9,6 +9,8 @@ from urllib.parse import quote, urlsplit
 import aiohttp
 from narada_core.errors import NaradaError, NaradaTimeoutError
 
+from narada._http import _raise_for_status
+
 
 @dataclass(frozen=True)
 class _RequestStopResult:
@@ -137,7 +139,7 @@ async def _stop_browser_request(
                     headers=auth_headers,
                     allow_redirects=False,
                 ) as response:
-                    response.raise_for_status()
+                    await _raise_for_status(response)
                     value = await response.json()
                 if value.get("browserWindowId") != expected_browser_window_id:
                     raise NaradaError(

@@ -36,7 +36,7 @@ from typing import (
     overload,
     override,
 )
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import aiohttp
@@ -86,9 +86,10 @@ from playwright.async_api import (
     async_playwright,
 )
 from playwright.async_api._context_manager import PlaywrightContextManager
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from rich.console import Console
 
+from narada._http import ApiErrorPayload, _raise_for_status
 from narada._logging import log_duration
 from narada._request_stop import _RequestStopResult, _stop_browser_request
 from narada.config import BrowserConfig, ProxyConfig
@@ -462,28 +463,6 @@ def _with_query_params(url: str, params: Mapping[str, str | None]) -> str:
     )
 
 
-class ApiErrorPayload(BaseModel):
-    detail: Any | None = None
-
-    @classmethod
-    def from_error_text(cls, error_text: str | None) -> ApiErrorPayload:
-        if not error_text:
-            return cls()
-
-        try:
-            return cls.model_validate_json(error_text)
-        except ValidationError:
-            try:
-                body = json.loads(error_text)
-            except (ValueError, TypeError):
-                return cls()
-
-            if isinstance(body, dict):
-                return cls(detail=body.get("detail", body))
-
-            return cls()
-
-
 class _BrowserInitializationHelper:
     def __init__(self, *, console: Console) -> None:
         self._console = console
@@ -650,10 +629,7 @@ class _BrowserInitializationHelper:
         )
 
 
-class Environment(ABC):
-    vector_stores: VectorStoreCatalog
-    google_drive: GoogleDriveClient
-
+class _BaseEnvironment(ABC):
     _auth_headers: dict[str, str]
     _base_url: str
     _initialized: bool
@@ -665,39 +641,29 @@ class Environment(ABC):
     def __init__(
         self,
         *,
-        api_key: str | None = None,
-        auth_headers: dict[str, str] | None = None,
-        base_url: str | None = None,
+        auth_headers: dict[str, str],
+        base_url: str,
     ) -> None:
-        if auth_headers is not None:
-            self._auth_headers = auth_headers
-        else:
-            api_key = api_key or os.environ["NARADA_API_KEY"]
-            self._auth_headers = {"x-api-key": api_key}
-        self._base_url = base_url or os.getenv(
-            "NARADA_API_BASE_URL", "https://api.narada.ai/fast/v2"
-        )
-        self.google_drive = GoogleDriveClient(
-            base_url=self._base_url,
-            auth_headers=self._auth_headers,
-        )
-        self.vector_stores = VectorStoreCatalog(
-            base_url=self._base_url,
-            auth_headers=self._auth_headers,
-        )
+        self._auth_headers = auth_headers
+        self._base_url = base_url
         self._console = Console()
         self._initialized = False
         self._init_lock = None
 
     @property
-    def cloud_browser_session_id(self) -> str | None:
-        """Cloud browser session backing this environment, if any.
-
-        Remote dispatch includes this value so backend observability can link a client-mode run to
-        an existing SDK-owned cloud browser. Plain local environments are not cloud-backed and
-        return `None`; cloud-backed subclasses override this property with their session ID.
-        """
+    def _dispatch_cloud_browser_session_id(self) -> str | None:
         return None
+
+    @property
+    def _supports_critic(self) -> bool:
+        return True
+
+    @property
+    def _supports_extension_actions(self) -> bool:
+        return False
+
+    def _mark_browser_window_closed(self) -> None:
+        pass
 
     async def start(self) -> None:
         """Initializes the environment eagerly.
@@ -770,6 +736,8 @@ class Environment(ABC):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=self._auth_headers) as resp:
+                    if resp.status == HTTPStatus.FORBIDDEN:
+                        await _raise_for_status(resp)
                     if not resp.ok:
                         logger.warning(
                             "Failed to fetch SDK config: %s %s",
@@ -779,6 +747,11 @@ class Environment(ABC):
                         return None
 
                     return _SdkConfig.model_validate(await resp.json())
+        except aiohttp.ClientResponseError as e:
+            if e.status == HTTPStatus.FORBIDDEN:
+                raise
+            logger.warning("Failed to fetch SDK config: %s", e)
+            return None
         except Exception as e:
             logger.warning("Failed to fetch SDK config: %s", e)
             return None
@@ -798,37 +771,7 @@ class Environment(ABC):
             )
 
     async def _upload_file_impl(self, *, file: IO[Any]) -> File:
-        await self._ensure_initialized()
-        # Get the base filename without directories.
-        filename = Path(file.name).name
-
-        seekable = getattr(file, "seekable", None)
-        if callable(seekable) and seekable():
-            file.seek(0)
-
-        async with aiohttp.ClientSession() as session:
-            # First generate a presigned POST for uploading the file.
-            async with session.post(
-                f"{self._base_url}/remote-dispatch/generate-file-upload-presigned-post",
-                headers=self._auth_headers,
-                json={"filename": filename},
-            ) as resp:
-                resp.raise_for_status()
-                resp_json = await resp.json()
-
-            presigned_post = _PresignedPost.model_validate(resp_json)
-            object_key: str = presigned_post.fields["key"]
-
-            # Upload the file with a POST request where:
-            # - The URL is the presigned POST URL.
-            # - The form fields are the presigned POST fields.
-            # - The form data has an addition 'file' field that contains the file contents.
-            form_data = aiohttp.FormData(presigned_post.fields)
-            form_data.add_field("file", file)
-            async with session.post(presigned_post.url, data=form_data) as resp:
-                resp.raise_for_status()
-
-        return File(key=object_key)
+        raise NaradaError(f"{type(self).__name__} does not support file uploads")
 
     async def _normalize_input_variables(
         self, *, input_variables: Mapping[str, Any]
@@ -1007,7 +950,7 @@ class Environment(ABC):
         execution_trace_context = _load_execution_trace_context_from_env()
         if execution_trace_context is not None:
             body["executionTraceContext"] = execution_trace_context
-        cloud_browser_session_id = self.cloud_browser_session_id
+        cloud_browser_session_id = self._dispatch_cloud_browser_session_id
         if cloud_browser_session_id is not None:
             body["cloudBrowserSessionId"] = cloud_browser_session_id
         if serialized_guardrails is not None:
@@ -1074,7 +1017,7 @@ class Environment(ABC):
                         json=body,
                         timeout=aiohttp.ClientTimeout(total=timeout),
                     ) as resp:
-                        resp.raise_for_status()
+                        await _raise_for_status(resp)
                         request_id = (await resp.json())["requestId"]
 
                 await self._internal_on_request_submitted(request_id)
@@ -1088,7 +1031,7 @@ class Environment(ABC):
                             headers=self._auth_headers,
                             timeout=aiohttp.ClientTimeout(total=deadline - now),
                         ) as resp:
-                            resp.raise_for_status()
+                            await _raise_for_status(resp)
                             response: _RemoteDispatchPollResponse = await resp.json()
 
                         response["requestId"] = request_id
@@ -1154,7 +1097,7 @@ class Environment(ABC):
                     "/operator-memory/finalize",
                     headers=self._auth_headers,
                 ) as result:
-                    result.raise_for_status()
+                    await _raise_for_status(result)
                     receipt = await result.json()
                 outcome = OperatorMemoryOutcome.model_validate(receipt)
                 if outcome.outcome not in ("reused", "published"):
@@ -1209,6 +1152,8 @@ class Environment(ABC):
         *,
         timeout: int | None = None,
     ) -> _ResponseModel | None:
+        if not self._supports_extension_actions:
+            raise ValueError(f"{type(self).__name__} does not support browser actions")
         await self._ensure_initialized()
         browser_window_id = self._dispatch_browser_window_id
         if browser_window_id is None:
@@ -1240,7 +1185,7 @@ class Environment(ABC):
                 ) as resp:
                     if resp.status == HTTPStatus.GATEWAY_TIMEOUT:
                         raise NaradaTimeoutError
-                    resp.raise_for_status()
+                    await _raise_for_status(resp)
                     resp_json = await resp.json()
 
             response = ExtensionActionResponse.model_validate(resp_json)
@@ -1254,6 +1199,259 @@ class Environment(ABC):
 
         assert response.data is not None
         return response_model.model_validate_json(response.data)
+
+
+class Environment(_BaseEnvironment):
+    """Base class for Narada Cloud environments."""
+
+    vector_stores: VectorStoreCatalog
+    google_drive: GoogleDriveClient
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        auth_headers: dict[str, str] | None = None,
+        base_url: str | None = None,
+    ) -> None:
+        if auth_headers is not None:
+            resolved_headers = auth_headers
+        else:
+            resolved_key = api_key or os.environ["NARADA_API_KEY"]
+            resolved_headers = {"x-api-key": resolved_key}
+        resolved_base_url = base_url or os.getenv(
+            "NARADA_API_BASE_URL", "https://api.narada.ai/fast/v2"
+        )
+        super().__init__(auth_headers=resolved_headers, base_url=resolved_base_url)
+        self.google_drive = GoogleDriveClient(
+            base_url=self._base_url,
+            auth_headers=self._auth_headers,
+        )
+        self.vector_stores = VectorStoreCatalog(
+            base_url=self._base_url,
+            auth_headers=self._auth_headers,
+        )
+
+    @property
+    def cloud_browser_session_id(self) -> str | None:
+        """Cloud browser session backing this environment, if any.
+
+        Remote dispatch includes this value so backend observability can link a client-mode run to
+        an existing SDK-owned cloud browser. Plain local environments are not cloud-backed and
+        return `None`; cloud-backed subclasses override this property with their session ID.
+        """
+        return None
+
+    @property
+    @override
+    def _dispatch_cloud_browser_session_id(self) -> str | None:
+        return self.cloud_browser_session_id
+
+    @override
+    async def _upload_file_impl(self, *, file: IO[Any]) -> File:
+        await self._ensure_initialized()
+        # Get the base filename without directories.
+        filename = Path(file.name).name
+
+        seekable = getattr(file, "seekable", None)
+        if callable(seekable) and seekable():
+            file.seek(0)
+
+        async with aiohttp.ClientSession() as session:
+            # First generate a presigned POST for uploading the file.
+            async with session.post(
+                f"{self._base_url}/remote-dispatch/generate-file-upload-presigned-post",
+                headers=self._auth_headers,
+                json={"filename": filename},
+            ) as resp:
+                await _raise_for_status(resp)
+                resp_json = await resp.json()
+
+            presigned_post = _PresignedPost.model_validate(resp_json)
+            object_key: str = presigned_post.fields["key"]
+
+            # Upload the file with a POST request where:
+            # - The URL is the presigned POST URL.
+            # - The form fields are the presigned POST fields.
+            # - The form data has an addition 'file' field that contains the file contents.
+            form_data = aiohttp.FormData(presigned_post.fields)
+            form_data.add_field("file", file)
+            async with session.post(presigned_post.url, data=form_data) as resp:
+                resp.raise_for_status()
+
+        return File(key=object_key)
+
+
+def _validate_control_room_url(url: str) -> str:
+    if not url or not url.strip():
+        raise ValueError(
+            "url is required (pass url=... or set NARADA_CONTROL_ROOM_URL)"
+        )
+    if url != url.strip():
+        raise ValueError("url cannot have surrounding whitespace")
+    parsed_url = urlsplit(url)
+    if (
+        parsed_url.scheme not in {"http", "https"}
+        or not parsed_url.netloc
+        or parsed_url.username
+        or parsed_url.password
+        or parsed_url.query
+        or parsed_url.fragment
+    ):
+        raise ValueError("url must be an HTTP or HTTPS Control Room URL")
+    return url.rstrip("/")
+
+
+def _validate_control_room_api_key(api_key: str) -> str:
+    if not api_key or not api_key.strip():
+        raise ValueError(
+            "api_key is required (pass api_key=... or set NARADA_CONTROL_ROOM_API_KEY)"
+        )
+    return api_key
+
+
+class ControlRoom:
+    """Connection to a self-hosted Narada Control Room server."""
+
+    def __init__(
+        self,
+        *,
+        url: str | None = None,
+        api_key: str | None = None,
+    ) -> None:
+        resolved_url = (
+            url if url is not None else os.environ.get("NARADA_CONTROL_ROOM_URL", "")
+        )
+        resolved_key = (
+            api_key
+            if api_key is not None
+            else os.environ.get("NARADA_CONTROL_ROOM_API_KEY", "")
+        )
+        self.url = _validate_control_room_url(resolved_url)
+        self._api_key = _validate_control_room_api_key(resolved_key)
+
+    def worker(self, name: str) -> ControlRoomWorkerEnvironment:
+        """Return an environment targeting one enrolled Control Room worker."""
+        return ControlRoomWorkerEnvironment(
+            worker_name=name,
+            url=self.url,
+            api_key=self._api_key,
+        )
+
+
+class ControlRoomWorkerEnvironment(_BaseEnvironment):
+    """Run agents and browser actions on one enrolled Control Room worker."""
+
+    def __init__(
+        self,
+        *,
+        worker_name: str,
+        url: str,
+        api_key: str,
+    ) -> None:
+        resolved_url = _validate_control_room_url(url)
+        resolved_key = _validate_control_room_api_key(api_key)
+        if not worker_name or not worker_name.strip():
+            raise ValueError("worker_name is required")
+        if worker_name != worker_name.strip():
+            raise ValueError("worker_name cannot have surrounding whitespace")
+        super().__init__(
+            auth_headers={
+                "x-api-key": resolved_key,
+                "x-narada-worker-name": quote(worker_name, safe=""),
+            },
+            base_url=resolved_url,
+        )
+        self.worker_name = worker_name
+
+    @property
+    def url(self) -> str:
+        return self._base_url
+
+    @property
+    @override
+    def _validates_sdk_config(self) -> bool:
+        return False
+
+    @property
+    @override
+    def _supports_critic(self) -> bool:
+        return False
+
+    @property
+    @override
+    def _supports_extension_actions(self) -> bool:
+        return True
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: None = None,
+        *,
+        timeout: int | None = None,
+    ) -> None: ...
+
+    @overload
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel],
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel: ...
+
+    @override
+    async def _run_extension_action(
+        self,
+        request: ExtensionActionRequest,
+        response_model: type[_ResponseModel] | None = None,
+        *,
+        timeout: int | None = None,
+    ) -> _ResponseModel | None:
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        await self._ensure_initialized()
+        deadline = time.monotonic() + (timeout if timeout is not None else 60)
+        action = request.model_dump()
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"{self._base_url}/extension-actions",
+                    headers=self._auth_headers,
+                    json={"action": action},
+                    timeout=aiohttp.ClientTimeout(
+                        total=max(0, deadline - time.monotonic())
+                    ),
+                ) as resp:
+                    await _raise_for_status(resp)
+                    request_id = (await resp.json())["requestId"]
+
+                while (remaining := deadline - time.monotonic()) > 0:
+                    async with session.get(
+                        f"{self._base_url}/extension-actions/responses/{request_id}",
+                        headers=self._auth_headers,
+                        timeout=aiohttp.ClientTimeout(total=remaining),
+                    ) as resp:
+                        await _raise_for_status(resp)
+                        body = await resp.json()
+                    if body["status"] == "pending":
+                        await asyncio.sleep(
+                            min(0.25, max(0, deadline - time.monotonic()))
+                        )
+                        continue
+                    response = ExtensionActionResponse.model_validate(body)
+                    if response.status == "error":
+                        raise NaradaError(response.error)
+                    if response.status == "aborted":
+                        raise UserAbortedError
+                    if response_model is None:
+                        return None
+                    assert response.data is not None
+                    return response_model.model_validate_json(response.data)
+        except asyncio.TimeoutError:
+            raise NaradaTimeoutError from None
+        raise NaradaTimeoutError
 
 
 class BaseBrowserEnvironment(Environment):
@@ -1275,6 +1473,11 @@ class BaseBrowserEnvironment(Environment):
         self._browser_window_id = browser_window_id
         if browser_window_id is not None:
             self._initialized = True
+
+    @property
+    @override
+    def _supports_extension_actions(self) -> bool:
+        return True
 
     @property
     def browser_window_id(self) -> str:
@@ -2516,7 +2719,7 @@ class CloudBrowserEnvironment(_PlaywrightLifecycleMixin, BaseBrowserEnvironment)
                 },
                 timeout=aiohttp.ClientTimeout(total=45),
             ) as response:
-                response.raise_for_status()
+                await _raise_for_status(response)
 
     async def _initialize(self) -> None:
         """Create a cloud browser session and initialize the browser extension.
@@ -2933,7 +3136,7 @@ async def _fetch_presigned_download_url(
         headers=auth_headers,
         timeout=timeout,
     ) as resp:
-        resp.raise_for_status()
+        await _raise_for_status(resp)
         data = await resp.json()
         return data["presigned_url"]
 
@@ -2953,7 +3156,7 @@ async def _get_cloud_browser_downloads(
             headers=auth_headers,
             timeout=timeout,
         ) as resp:
-            resp.raise_for_status()
+            await _raise_for_status(resp)
             data = await resp.json()
         files = data.get("downloaded_files") or []
         if not files:
