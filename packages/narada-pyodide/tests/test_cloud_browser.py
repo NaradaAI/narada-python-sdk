@@ -1749,7 +1749,6 @@ async def test_desktop_actions_wire_payloads(monkeypatch: pytest.MonkeyPatch) ->
                 "control_type": "Edit",
                 "element_name": "Name",
                 "window_locator": "win",
-                "locator": "loc",
                 "window_exe_path": path,
                 "window_title_contains": "(2026)",
                 "bounding_rect": [0, 1, 2, 3],
@@ -1779,7 +1778,11 @@ async def test_desktop_actions_wire_payloads(monkeypatch: pytest.MonkeyPatch) ->
         selectors={
             "technology": "jab",
             "cpu_architecture": "x86",
-            "role_path": [{"indexInParent": 2}],
+            "role_path": [
+                {"role": "frame", "name": "Reports", "index_in_parent": -1},
+                {"role": "panel", "name": "", "index_in_parent": 0},
+                {"role": "push button", "index_in_parent": 2},
+            ],
             "jab_click_offset_fraction": [0, 1],
         },
         action={"type": "send_key", "key": "PageDown"},
@@ -1809,7 +1812,6 @@ async def test_desktop_actions_wire_payloads(monkeypatch: pytest.MonkeyPatch) ->
                     "controlType": "Edit",
                     "elementName": "Name",
                     "windowLocator": "win",
-                    "locator": "loc",
                     "windowExePath": path,
                     "windowTitleContains": "(2026)",
                     "boundingRect": [0, 1, 2, 3],
@@ -1844,7 +1846,11 @@ async def test_desktop_actions_wire_payloads(monkeypatch: pytest.MonkeyPatch) ->
                 "technology": "jab",
                 "cpuArchitecture": "x86",
                 "values": {
-                    "rolePath": [{"indexInParent": 2}],
+                    "rolePath": [
+                        {"role": "frame", "name": "Reports", "indexInParent": -1},
+                        {"role": "panel", "name": "", "indexInParent": 0},
+                        {"role": "push button", "indexInParent": 2},
+                    ],
                     "jabClickOffsetFraction": [0, 1],
                 },
             },
@@ -1867,8 +1873,17 @@ async def test_desktop_validation_precedes_dispatch(
     with pytest.raises(ValidationError):
         await agent.open_desktop_application(executable_path="  ")
     uia = {"technology": "uia", "path_locator": "path:1"}
+    jab = {"technology": "jab", "role": "button"}
+    entry = {"role": "frame", "index_in_parent": -1}
     for title, selectors in [
         (" ", uia),
+        ("Reports", {**jab, "role_path": [{"role": "frame", "indexInParent": 0}]}),
+        ("Reports", {**jab, "role_path": [{}]}),
+        ("Reports", {**jab, "role_path": [{**entry, "role": " "}]}),
+        ("Reports", {**jab, "role_path": [{"role": "frame"}]}),
+        ("Reports", {**jab, "role_path": entry}),
+        ("Reports", {**uia, "locator": "loc"}),
+        ("Reports", {**jab, "locator": "loc"}),
         ("Reports", {"technology": "uia"}),
         ("Reports", {**uia, "path_locator": "\t"}),
         ("Reports", {**uia, "automationId": "wrong"}),

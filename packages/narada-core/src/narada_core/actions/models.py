@@ -505,7 +505,6 @@ type _ClickFraction = Annotated[list[float], Field(min_length=2, max_length=2)]
 class _DesktopSelectors(TypedDict, total=False):
     element_name: str
     window_locator: str
-    locator: str
     window_exe_path: str
     window_title_contains: str
     bounding_rect: _DesktopRect
@@ -528,11 +527,18 @@ class DesktopUiaSelectors(_DesktopSelectors):
 
 
 @with_config(ConfigDict(extra="forbid"))
+class _JabRolePathEntry(TypedDict):
+    role: Annotated[str, Field(pattern=r"\S")]
+    index_in_parent: int
+    name: NotRequired[str]
+
+
+@with_config(ConfigDict(extra="forbid"))
 class DesktopJabSelectors(_DesktopSelectors):
     technology: Literal["jab"]
     cpu_architecture: NotRequired[Literal["x64", "x86"]]
     role: NotRequired[str]
-    role_path: NotRequired[list[JsonValue] | dict[str, JsonValue]]
+    role_path: NotRequired[list[_JabRolePathEntry]]
     index_in_parent: NotRequired[int]
     description: NotRequired[str]
     jab_click_offset_fraction: NotRequired[_ClickFraction]
@@ -554,6 +560,11 @@ def _dump_desktop_selectors(selectors: DesktopSelectors) -> dict[str, Any]:
     }
     if selectors["technology"] == "jab":
         result["cpuArchitecture"] = selectors.get("cpu_architecture", "x64")
+        if "role_path" in selectors:
+            result["values"]["rolePath"] = [
+                {to_camel(key): value for key, value in entry.items()}
+                for entry in selectors["role_path"]
+            ]
     return result
 
 
