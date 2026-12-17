@@ -14,7 +14,15 @@ from typing import (
 )
 from uuid import uuid4
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+    with_config,
+)
+from pydantic.alias_generators import to_camel
 
 from narada_core.tracing import model as tracing_model
 
@@ -445,6 +453,166 @@ class GoToUrlRequest(BaseModel):
     new_tab: bool
 
 
+type DesktopSpecialKey = Literal[
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "Escape",
+    "Tab",
+    "Enter",
+    "PageUp",
+    "PageDown",
+]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class DesktopClickAction(TypedDict):
+    type: Literal["click", "double_click"]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class DesktopTypeAction(TypedDict):
+    type: Literal["type"]
+    text: str
+    press_enter: NotRequired[bool]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class DesktopSendKeyAction(TypedDict):
+    type: Literal["send_key"]
+    key: DesktopSpecialKey
+
+
+type DesktopAgenticSelectorAction = Annotated[
+    DesktopClickAction | DesktopTypeAction | DesktopSendKeyAction,
+    Field(discriminator="type"),
+]
+
+
+type _DesktopRect = Annotated[list[int], Field(min_length=4, max_length=4)]
+type _ClickFraction = Annotated[list[float], Field(min_length=2, max_length=2)]
+
+
+class _DesktopSelectors(TypedDict, total=False):
+    element_name: str
+    window_locator: str
+    window_exe_path: str
+    window_title_contains: str
+    bounding_rect: _DesktopRect
+    window_rect: _DesktopRect
+
+
+@with_config(ConfigDict(extra="forbid"))
+class DesktopUiaSelectors(_DesktopSelectors):
+    technology: Literal["uia"]
+    path_locator: Annotated[str, Field(pattern=r"\S")]
+    automation_id: NotRequired[str]
+    element_id: NotRequired[str]
+    control_type: NotRequired[str]
+    index_path: NotRequired[list[int]]
+    index_path_walker: NotRequired[Literal["raw", "control", "content"]]
+    top_props: NotRequired[list[str]]
+    parent_props: NotRequired[list[str]]
+    element_props: NotRequired[list[str]]
+    uia_window_click_fraction: NotRequired[_ClickFraction]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class _JabRolePathEntry(TypedDict):
+    role: Annotated[str, Field(pattern=r"\S")]
+    index_in_parent: int
+    name: NotRequired[str]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class DesktopJabSelectors(_DesktopSelectors):
+    technology: Literal["jab"]
+    cpu_architecture: NotRequired[Literal["x64", "x86"]]
+    role: NotRequired[str]
+    role_path: NotRequired[list[_JabRolePathEntry]]
+    index_in_parent: NotRequired[int]
+    description: NotRequired[str]
+    jab_click_offset_fraction: NotRequired[_ClickFraction]
+
+
+type DesktopSelectors = Annotated[
+    DesktopUiaSelectors | DesktopJabSelectors, Field(discriminator="technology")
+]
+
+
+def _dump_desktop_selectors(selectors: DesktopSelectors) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "technology": selectors["technology"],
+        "values": {
+            to_camel(key): value
+            for key, value in selectors.items()
+            if key not in {"technology", "cpu_architecture"}
+        },
+    }
+    if selectors["technology"] == "jab":
+        result["cpuArchitecture"] = selectors.get("cpu_architecture", "x64")
+        if "role_path" in selectors:
+            result["values"]["rolePath"] = [
+                {to_camel(key): value for key, value in entry.items()}
+                for entry in selectors["role_path"]
+            ]
+    return result
+
+
+def _dump_desktop_action(action: DesktopAgenticSelectorAction) -> dict[str, Any]:
+    if action["type"] == "send_key":
+        return {"type": "sendKey", "key": action["key"]}
+    if action["type"] == "type":
+        result: dict[str, Any] = {"type": "type", "text": action["text"]}
+        if "press_enter" in action:
+            result["sendEnter"] = action["press_enter"]
+        return result
+    return {"type": action["type"]}
+
+
+class DesktopAgenticSelectorRequest(BaseModel):
+    name: Literal["desktop_agentic_selector"] = "desktop_agentic_selector"
+    window_title: str = Field(pattern=r"\S")
+    selectors: DesktopSelectors
+    action: DesktopAgenticSelectorAction
+
+    @model_validator(mode="after")
+    def _validate_jab_locator(self) -> Self:
+        selectors = self.selectors
+        if selectors["technology"] == "jab" and not (
+            selectors.get("role", "").strip()
+            or selectors.get("role_path")
+            or "index_in_parent" in selectors
+            or selectors.get("element_name", "").strip()
+            or selectors.get("description", "").strip()
+        ):
+            raise ValueError("JAB desktop selector is missing locator fields")
+        return self
+
+    @override
+    def model_dump(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "window_title": self.window_title,
+            "selectors": _dump_desktop_selectors(self.selectors),
+            "action": _dump_desktop_action(self.action),
+        }
+
+
+class OpenDesktopApplicationRequest(BaseModel):
+    name: Literal["open_desktop_application"] = "open_desktop_application"
+    executable_path: str = Field(pattern=r"\S")
+
+
 class ResizeWindowRequest(BaseModel):
     name: Literal["resize_window"] = "resize_window"
     width: int = Field(gt=0)
@@ -668,6 +836,8 @@ type ExtensionActionRequest = (
     | GetSimplifiedHtmlRequest
     | GetUrlRequest
     | GoToUrlRequest
+    | DesktopAgenticSelectorRequest
+    | OpenDesktopApplicationRequest
     | ResizeWindowRequest
     | ServeHtmlRequest
     | PressKeyRequest

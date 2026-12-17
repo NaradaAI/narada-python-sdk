@@ -26,7 +26,12 @@ from narada import (
     NaradaError,
     ReasoningEffort,
 )
-from narada_core.actions.models import CloseTabRequest, CloseTabResponse
+from narada_core.actions.models import (
+    CloseTabRequest,
+    CloseTabResponse,
+    DesktopAgenticSelectorRequest,
+    OpenDesktopApplicationRequest,
+)
 from pydantic import ValidationError
 
 
@@ -548,6 +553,38 @@ async def test_agent_close_tab_dispatches_extension_action() -> None:
     assert env._run_extension_action.await_args.args[1] is CloseTabResponse
     assert env._run_extension_action.await_args.kwargs == {"timeout": 15}
     assert env.browser_window_id == "window-1"
+
+
+@pytest.mark.asyncio
+async def test_desktop_actions_dispatch_requests_and_timeouts() -> None:
+    env = BaseBrowserEnvironment(auth_headers={}, browser_window_id="window")
+    env._run_extension_action = AsyncMock()  # type: ignore[method-assign]
+    agent = Agent(environment=env)
+
+    path = r"C:\Users\Reports\app.exe"
+    assert (
+        await agent.open_desktop_application(executable_path=path, timeout=40) is None
+    )
+    env._run_extension_action.assert_awaited_once_with(
+        OpenDesktopApplicationRequest(executable_path=path), timeout=40
+    )
+
+    request = DesktopAgenticSelectorRequest(
+        window_title="Reports",
+        selectors={"technology": "uia", "path_locator": "path:1"},
+        action={"type": "click"},
+    )
+    env._run_extension_action.reset_mock()
+    assert (
+        await agent.desktop_agentic_selector(
+            window_title=request.window_title,
+            selectors=request.selectors,
+            action=request.action,
+            timeout=45,
+        )
+        is None
+    )
+    env._run_extension_action.assert_awaited_once_with(request, timeout=45)
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,18 @@ class GoToUrlTrace(BaseModel):
     description: str
 
 
+class DesktopAgenticSelectorTrace(BaseModel):
+    step_type: Literal["desktopAgenticSelector"]
+    url: str | None = None
+    description: str
+
+
+class OpenDesktopApplicationTrace(BaseModel):
+    step_type: Literal["openDesktopApplication"]
+    url: str | None = None
+    description: str
+
+
 class ResizeWindowTrace(BaseModel):
     step_type: Literal["resizeWindow"]
     url: str
@@ -398,6 +410,8 @@ class PythonAgentRunTrace(BaseModel):
 
 ApaStepTrace = Annotated[
     GoToUrlTrace
+    | DesktopAgenticSelectorTrace
+    | OpenDesktopApplicationTrace
     | ResizeWindowTrace
     | ServeHtmlTrace
     | GetUrlTrace
