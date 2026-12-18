@@ -395,6 +395,11 @@ async def test_control_room_worker_environment_runs_browser_actions(
             fallback_operator_query="Read record",
         )
     ).value == "Record"
+    with pytest.raises(ValueError, match="does not support batch selector actions"):
+        await agent.agentic_selector(
+            actions=[{"action": {"type": "click"}, "selectors": {"id": "record"}}],
+            fallback_operator_query="Click record",
+        )
     assert await agent.wait_for_element(
         selectors={"id": "record"}, state="visible", timeout=1000
     )
