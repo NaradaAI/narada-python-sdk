@@ -21,6 +21,8 @@ async def main() -> None:
         if critic_result is not None:
             print(f"Critic passed? {critic_result.validation_passed}")
 
+        # Acknowledgement triggers immediate deletion of stored run data for ZDR
+        # organizations. For other organizations, the call is a no-op.
         # Finish using each result, including downloads and follow-up runs,
         # before acknowledging it.
         if result.status in ("success", "error"):
