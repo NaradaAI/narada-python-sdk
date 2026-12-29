@@ -1,5 +1,6 @@
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -51,3 +52,49 @@ async def test_acknowledge_reports_incomplete_run(pyodide_narada, monkeypatch):
     with pytest.raises(pyodide_narada.NaradaError, match="409 not terminal"):
         await agent.acknowledge("child-1")
     assert post.await_args.kwargs["headers"]["x-api-key"] == "test-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_acknowledge_aborts_fetch_on_timeout_or_cancellation(
+    pyodide_narada, monkeypatch, cancel
+):
+    import narada.environment as environment
+
+    controller = SimpleNamespace(signal=object(), abort=Mock())
+    monkeypatch.setattr(environment.AbortController, "new", lambda: controller)
+    started = asyncio.Event()
+
+    async def stalled_fetch(url, **options):
+        assert options["signal"] is controller.signal
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(environment, "pyfetch", stalled_fetch)
+    browser = pyodide_narada.BrowserEnvironment(
+        browser_window_id="window", api_key="test-key"
+    )
+    agent = pyodide_narada.Agent(environment=browser)
+    async with asyncio.timeout(3):
+        if cancel:
+            task = asyncio.create_task(agent.acknowledge("child-1"))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(pyodide_narada.NaradaTimeoutError):
+                await agent.acknowledge("child-1", timeout=0.01)
+    assert started.is_set()
+    controller.abort.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
+async def test_acknowledge_rejects_invalid_timeout(pyodide_narada, timeout):
+    browser = pyodide_narada.BrowserEnvironment(
+        browser_window_id="window", api_key="test-key"
+    )
+    agent = pyodide_narada.Agent(environment=browser)
+    with pytest.raises(ValueError, match="timeout"):
+        await agent.acknowledge("child-1", timeout=timeout)

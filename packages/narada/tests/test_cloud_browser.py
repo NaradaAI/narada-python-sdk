@@ -892,20 +892,30 @@ async def test_agent_run_appends_critic_workflow_trace(
         ),
     )
 
+    acknowledge = AsyncMock(return_value=None)
+    monkeypatch.setattr(env, "_acknowledge", acknowledge)
     response = await agent.run(
         "return a trace", critic={}, require_execution_trace=True
     )
+    acknowledge.assert_not_awaited()
     assert all(
         call.kwargs["require_execution_trace"]
         for call in agent._dispatch_request.call_args_list
     )
     assert response.request_id == "request-123"
-    assert response.critic_result.request_id == "critic-request-123"
-
     assert response.critic_result is not None
+    assert response.critic_result.request_id == "critic-request-123"
     assert response.critic_result.execution_trace_context["traceId"] == "critic-trace"
     assert response.critic_result.workflow_trace == critic_workflow_trace
     assert response.workflow_trace == {
         **workflow_trace,
         "children": [{"kind": "sub_workflow", "trace": critic_workflow_trace}],
     }
+
+    await agent.acknowledge(response.request_id)
+    acknowledge.assert_awaited_once_with("request-123")
+    await agent.acknowledge(response.critic_result.request_id)
+    assert acknowledge.await_args_list == [
+        call("request-123"),
+        call("critic-request-123"),
+    ]

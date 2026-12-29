@@ -97,8 +97,22 @@ if result.status in ("success", "error"):
     await agent.acknowledge(result.request_id)
 ```
 
-`run()` never acknowledges automatically. You can safely retry acknowledgement
-with the same request ID. Organizations without ZDR keep their usual retention.
+If you passed `critic=...` to `run()`, the critic made a separate request
+that can contain the original prompt, output, and action trace. Acknowledging
+the main run leaves that request intact. After using the critic result, also call
+
+```python
+if result.critic_result and result.critic_result.request_id:
+    await agent.acknowledge(result.critic_result.request_id)
+```
+
+Each acknowledgement has a 30-second timeout. To change it, pass a positive
+number of seconds, as in `await agent.acknowledge(result.request_id, timeout=60)`.
+If you catch `NaradaTimeoutError`, cleanup may already have succeeded. You can
+safely retry the acknowledgement with the same request ID.
+
+`run()` never acknowledges automatically. Organizations without ZDR keep their
+usual retention.
 
 ## Operator Memory
 

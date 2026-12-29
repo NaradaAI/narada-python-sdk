@@ -1087,7 +1087,10 @@ class _BaseEnvironment(ABC):
         url = f"{self._base_url.rstrip('/')}/remote-dispatch/responses/{request_id}/acknowledge"
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url, headers=self._auth_headers, allow_redirects=False
+                url,
+                headers=self._auth_headers,
+                allow_redirects=False,
+                timeout=None,  # Agent.acknowledge bounds the entire call.
             ) as response:
                 await _raise_for_status(response)
                 if response.status != HTTPStatus.NO_CONTENT:

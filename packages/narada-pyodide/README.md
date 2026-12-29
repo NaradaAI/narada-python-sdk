@@ -1,5 +1,20 @@
 This is a Pyodide-compatible slim implementation for the [actual Narada Python SDK](https://github.com/NaradaAI/narada-python-sdk/narada), intended for internal use only.
 
+## Acknowledge a completed run
+
+For zero data retention, finish downloads and follow-up runs before calling
+`acknowledge`. If you used a critic, its request needs a separate call.
+
+```python
+if result.status in ("success", "error"):
+    await agent.acknowledge(result.request_id)
+if result.critic_result and result.critic_result.request_id:
+    await agent.acknowledge(result.critic_result.request_id)
+```
+
+Each call times out after 30 seconds by default. Set `timeout` in seconds
+to override it. After `NaradaTimeoutError`, you can safely retry the same ID.
+
 ## Operator Memory
 
 Use the same optional key as the native SDK when a saved Agent Studio Python
