@@ -31,6 +31,7 @@ uv run python examples/01_getting_started/01_run_your_first_task.py
 | [`04_handle_timeouts.py`](02_building_workflows/04_handle_timeouts.py) | Catch `NaradaTimeoutError` and retry without losing browser state. |
 | [`05_verify_results_with_a_critic.py`](02_building_workflows/05_verify_results_with_a_critic.py) | Attach a critic that checks whether the agent actually completed the task and extracts structured details from its run. |
 | [`06_ask_the_user_for_input.py`](02_building_workflows/06_ask_the_user_for_input.py) | Pause for human input or approval mid-workflow (human-in-the-loop). |
+| [`08_acknowledge_a_run.py`](02_building_workflows/08_acknowledge_a_run.py) | Acknowledge a completed ZDR run and its critic after using their results. |
 
 ## 03 — Files and data
 
