@@ -83,6 +83,23 @@ This would then result in the following trajectory:
 
 You can use the SDK to launch browsers and run automated tasks using natural language instructions. For more examples and code samples, please explore the [`examples/`](examples/) folder in this repository.
 
+## Acknowledge a completed run
+
+If your organization uses zero data retention (ZDR), call `acknowledge` when
+you have finished using the result. Download any files and complete follow-up
+runs that use `previous_request_id` first. Acknowledgement expires the stored
+result and its download links.
+
+```python
+result = await agent.run("Summarize today's alerts")
+print(result.text)
+if result.status in ("success", "error"):
+    await agent.acknowledge(result.request_id)
+```
+
+`run()` never acknowledges automatically. You can safely retry acknowledgement
+with the same request ID. Organizations without ZDR keep their usual retention.
+
 ## Operator Memory
 
 Give a repeatable Operator or Operator Mini step a stable key. Use it on

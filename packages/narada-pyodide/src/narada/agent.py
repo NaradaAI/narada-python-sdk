@@ -314,6 +314,20 @@ class Agent(Generic[_StructuredOutput]):
             execution_trace_context=response_content.get("executionTraceContext"),
         )
 
+    async def acknowledge(self, request_id: str) -> None:
+        """Acknowledge a completed success or error using its request ID.
+
+        For zero data retention (ZDR), this expires the stored result. Finish
+        downloads and any follow-up runs using `previous_request_id` first.
+        Other organizations keep their normal retention. Repeating the call
+        for the same request is safe.
+        """
+        if not isinstance(request_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]+", request_id
+        ):
+            raise ValueError("Expected a request ID from Agent.run()")
+        await self.environment._acknowledge(request_id)
+
     async def _dispatch_request(
         self,
         *,
