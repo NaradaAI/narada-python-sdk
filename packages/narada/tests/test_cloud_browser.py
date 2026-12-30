@@ -830,8 +830,10 @@ async def test_agent_run_exposes_workflow_trace_alias(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("critic_status", ["success", "error", "input-required"])
 async def test_agent_run_appends_critic_workflow_trace(
     monkeypatch: pytest.MonkeyPatch,
+    critic_status: str,
 ) -> None:
     workflow_trace = {
         "workflowId": "main-workflow",
@@ -870,7 +872,7 @@ async def test_agent_run_appends_critic_workflow_trace(
                 },
                 {
                     "requestId": "critic-request-123",
-                    "status": "success",
+                    "status": critic_status,
                     "response": {
                         "text": '{"narada_validation_passed":true}',
                         "output": {
@@ -905,17 +907,11 @@ async def test_agent_run_appends_critic_workflow_trace(
     assert response.request_id == "request-123"
     assert response.critic_result is not None
     assert response.critic_result.request_id == "critic-request-123"
+    assert response.status == "success"
+    assert response.critic_result.status == critic_status
     assert response.critic_result.execution_trace_context["traceId"] == "critic-trace"
     assert response.critic_result.workflow_trace == critic_workflow_trace
     assert response.workflow_trace == {
         **workflow_trace,
         "children": [{"kind": "sub_workflow", "trace": critic_workflow_trace}],
     }
-
-    await agent.acknowledge(response.request_id)
-    acknowledge.assert_awaited_once_with("request-123")
-    await agent.acknowledge(response.critic_result.request_id)
-    assert acknowledge.await_args_list == [
-        call("request-123"),
-        call("critic-request-123"),
-    ]

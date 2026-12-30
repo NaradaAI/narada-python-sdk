@@ -99,11 +99,13 @@ if result.status in ("success", "error"):
 
 If you passed `critic=...` to `run()`, the critic made a separate request
 that can contain the original prompt, output, and action trace. Acknowledging
-the main run leaves that request intact. After using the critic result, also call
+the main run leaves that request intact. Check the critic’s own status before
+acknowledging it. The API returns HTTP 409 for `input-required`.
 
 ```python
-if result.critic_result and result.critic_result.request_id:
-    await agent.acknowledge(result.critic_result.request_id)
+critic = result.critic_result
+if critic and critic.request_id and critic.status in ("success", "error"):
+    await agent.acknowledge(critic.request_id)
 ```
 
 Each acknowledgement has a 30-second timeout. To change it, pass a positive

@@ -79,6 +79,7 @@ async def run_critic(
 
     return CriticResult(
         request_id=critic_dispatch_response.get("requestId"),
+        status=critic_dispatch_response.get("status"),
         execution_trace_context=critic_content.get("executionTraceContext"),
         validation_passed=validation_passed,
         structured_output=structured_output,

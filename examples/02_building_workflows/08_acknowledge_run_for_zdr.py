@@ -19,7 +19,10 @@ async def main() -> None:
 
         critic_result = result.critic_result
         if critic_result is not None:
-            print(f"Critic passed? {critic_result.validation_passed}")
+            if critic_result.status == "success":
+                print(f"Critic passed? {critic_result.validation_passed}")
+            else:
+                print(f"Critic status: {critic_result.status}")
 
         # Acknowledgement triggers immediate deletion of stored run data for ZDR
         # organizations. For other organizations, the call is a no-op.
@@ -28,8 +31,13 @@ async def main() -> None:
         if result.status in ("success", "error"):
             await agent.acknowledge(result.request_id)
 
-        # The critic is a separate request.
-        if critic_result is not None and critic_result.request_id is not None:
+        # The critic can require input even when the main run succeeded.
+        # Acknowledging an input-required request would return HTTP 409.
+        if (
+            critic_result is not None
+            and critic_result.request_id is not None
+            and critic_result.status in ("success", "error")
+        ):
             await agent.acknowledge(critic_result.request_id)
     finally:
         await env.close()

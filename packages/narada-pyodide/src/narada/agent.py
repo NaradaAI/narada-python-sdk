@@ -322,8 +322,9 @@ class Agent(Generic[_StructuredOutput]):
 
         For zero data retention (ZDR), this expires the stored result. Finish
         downloads and any follow-up runs using `previous_request_id` first.
-        Other organizations keep their normal retention. If you used a critic,
-        acknowledge `result.critic_result.request_id` separately when available.
+        Other organizations keep their normal retention. Acknowledge a critic
+        separately only if it has a request ID and its own status is `success`
+        or `error`. The API rejects `input-required` with HTTP 409.
 
         The timeout defaults to 30 seconds. If this raises `NaradaTimeoutError`,
         you can safely retry acknowledgement with the same request ID.
