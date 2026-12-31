@@ -792,6 +792,24 @@ class Environment(ABC):
             )
             raise
 
+    async def _acknowledge(self, request_id: str) -> None:
+        url = f"{self._base_url.rstrip('/')}/remote-dispatch/responses/{request_id}/acknowledge"
+        controller = AbortController.new()
+        try:
+            response = await pyfetch(
+                url,
+                method="POST",
+                headers=await self._get_auth_headers(),
+                redirect="error",
+                signal=controller.signal,
+            )
+            if response.status != HTTPStatus.NO_CONTENT:
+                raise NaradaError(
+                    f"Failed to acknowledge request: {response.status} {await response.text()}"
+                )
+        finally:
+            controller.abort()
+
     async def _finalize_operator_memory(
         self,
         response: _RemoteDispatchPollResponse,

@@ -1083,6 +1083,21 @@ class _BaseEnvironment(ABC):
         except asyncio.TimeoutError:
             raise NaradaAgentTimeoutError_INTERNAL_DO_NOT_USE(timeout)
 
+    async def _acknowledge(self, request_id: str) -> None:
+        url = f"{self._base_url.rstrip('/')}/remote-dispatch/responses/{request_id}/acknowledge"
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                url,
+                headers=self._auth_headers,
+                allow_redirects=False,
+                timeout=None,  # Agent.acknowledge bounds the entire call.
+            ) as response:
+                await _raise_for_status(response)
+                if response.status != HTTPStatus.NO_CONTENT:
+                    raise NaradaError(
+                        f"Unexpected acknowledgement status: {response.status}"
+                    )
+
     async def _finalize_operator_memory(
         self,
         session: aiohttp.ClientSession,

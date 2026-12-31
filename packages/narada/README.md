@@ -83,6 +83,39 @@ This would then result in the following trajectory:
 
 You can use the SDK to launch browsers and run automated tasks using natural language instructions. For more examples and code samples, please explore the [`examples/`](examples/) folder in this repository.
 
+## Acknowledge a completed run
+
+If your organization uses zero data retention (ZDR), call `acknowledge` when
+you have finished using the result. Download any files and complete follow-up
+runs that use `previous_request_id` first. Acknowledgement expires the stored
+result and its download links.
+
+```python
+result = await agent.run("Summarize today's alerts")
+print(result.text)
+if result.status in ("success", "error"):
+    await agent.acknowledge(result.request_id)
+```
+
+If you passed `critic=...` to `run()`, the critic made a separate request
+that can contain the original prompt, output, and action trace. Acknowledging
+the main run leaves that request intact. Check the critic’s own status before
+acknowledging it. The API returns HTTP 409 for `input-required`.
+
+```python
+critic = result.critic_result
+if critic and critic.request_id and critic.status in ("success", "error"):
+    await agent.acknowledge(critic.request_id)
+```
+
+Each acknowledgement has a 30-second timeout. To change it, pass a positive
+number of seconds, as in `await agent.acknowledge(result.request_id, timeout=60)`.
+If you catch `NaradaTimeoutError`, cleanup may already have succeeded. You can
+safely retry the acknowledgement with the same request ID.
+
+`run()` never acknowledges automatically. Organizations without ZDR keep their
+usual retention.
+
 ## Operator Memory
 
 Give a repeatable Operator or Operator Mini step a stable key. Use it on

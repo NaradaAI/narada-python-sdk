@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import math
 import re
 from functools import partial
 from typing import IO, Any, Generic, Literal, Mapping, TypeVar, cast, overload
@@ -63,6 +65,7 @@ from narada_core.actions.models import (
     WriteExcelSheetRequest,
     WriteGoogleSheetRequest,
 )
+from narada_core.errors import NaradaTimeoutError
 from narada_core.models import (
     AgentKind,
     AgentSpeed,
@@ -313,6 +316,33 @@ class Agent(Generic[_StructuredOutput]):
             ),
             execution_trace_context=response_content.get("executionTraceContext"),
         )
+
+    async def acknowledge(self, request_id: str, *, timeout: float = 30) -> None:
+        """Acknowledge a completed success or error using its request ID.
+
+        For zero data retention (ZDR), this expires the stored result. Finish
+        downloads and any follow-up runs using `previous_request_id` first.
+        Other organizations keep their normal retention. Acknowledge a critic
+        separately only if it has a request ID and its own status is `success`
+        or `error`. The API rejects `input-required` with HTTP 409.
+
+        The timeout defaults to 30 seconds. If this raises `NaradaTimeoutError`,
+        you can safely retry acknowledgement with the same request ID.
+        """
+        if not isinstance(request_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]+", request_id
+        ):
+            raise ValueError("Expected a request ID from Agent.run()")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a positive, finite number of seconds")
+        try:
+            async with asyncio.timeout(timeout):
+                await self.environment._acknowledge(request_id)
+        except TimeoutError as exc:
+            raise NaradaTimeoutError(
+                f"Acknowledgement timed out after {timeout} seconds. "
+                "Retry acknowledgement with the same request ID."
+            ) from exc
 
     async def _dispatch_request(
         self,

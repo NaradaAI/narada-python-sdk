@@ -1040,6 +1040,7 @@ async def test_agent_run_emits_combined_critic_workflow_trace(
         "children": [{"kind": "sub_workflow", "trace": critic_workflow_trace}],
     }
     assert response.critic_result is not None
+    assert response.critic_result.status == "success"
     assert response.critic_result.workflow_trace == critic_workflow_trace
     assert response.workflow_trace == combined_workflow_trace
     sub_workflow_events = [

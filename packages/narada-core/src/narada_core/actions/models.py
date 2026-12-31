@@ -60,6 +60,7 @@ class CriticResult(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     request_id: str | None = None
+    status: Literal["success", "error", "input-required"] | None = None
     execution_trace_context: dict[str, Any] | None = Field(
         default=None, alias="executionTraceContext"
     )
